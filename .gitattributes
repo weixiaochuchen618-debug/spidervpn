@@ -1,0 +1,20 @@
+# 统一行尾：源码一律 LF，只有 Windows 批处理用 CRLF。
+# 服务器侧脚本（assets/tc-pair.py）对行尾敏感——按 CRLF 写入、按 LF 读回会让
+# 指纹核对失败，所以这里必须钉死，不能靠各人的 core.autocrlf。
+* text=auto eol=lf
+
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+*.exe binary
+*.dll binary
+*.png binary
+*.ico binary
+
+# 语言统计口径：产品本体是 src/ 下的 Rust。
+# tests/ 是验收脚本（Python / PowerShell），tools/ 是开发工具，两者都不参与构建、
+# 不进安装包，因此不计入 GitHub 的语言条——文件照常可浏览、可克隆、可运行。
+# 同时写两个属性：detectable=false 是精确开关，documentation 让 GitHub 在
+# 仓库语言摘要里按「文档」归类（两个都写不冲突）。
+tests/** linguist-detectable=false linguist-documentation
+tools/** linguist-detectable=false linguist-documentation

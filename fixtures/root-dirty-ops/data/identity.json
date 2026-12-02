@@ -1,0 +1,6 @@
+{
+  "product": "SpiderVPN",
+  "data_root": "fixtures\\root-dirty-ops\\data",
+  "schema": 1,
+  "created_by": "rust-rewrite"
+}

@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Spider VPN</title>
+  <!-- 首帧主题引导必须排在样式表之前：深色启动不能先闪一帧白底（T-19 红线）。
+       CSP 是 script-src 'self'，所以单独成文件而不是内联。 -->
+  <script src="theme-boot.js"></script>
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="forms.css">
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand-card">
+        <span class="brand-logo-wrap" aria-hidden="true">
+          <svg class="brand-svg" viewBox="0 0 256 256">
+            <circle cx="128" cy="128" r="122" class="tc-disk"/>
+            <g class="tc-legs">
+              <path d="M102 108 L74 86 L64 58"/>
+              <path d="M92 128 L52 122 L36 140"/>
+              <path d="M96 148 L66 164 L58 192"/>
+              <path d="M104 160 L86 184 L84 212"/>
+              <path d="M154 108 L182 86 L192 58"/>
+              <path d="M164 128 L204 122 L220 140"/>
+              <path d="M160 148 L190 164 L198 192"/>
+              <path d="M152 160 L170 184 L172 212"/>
+            </g>
+            <ellipse cx="128" cy="134" rx="45" ry="38" class="tc-body"/>
+            <circle cx="114" cy="128" r="11" class="tc-eye"/>
+            <circle cx="142" cy="128" r="11" class="tc-eye"/>
+            <circle cx="110" cy="124" r="3.5" class="tc-glint"/>
+            <circle cx="138" cy="124" r="3.5" class="tc-glint"/>
+          </svg>
+        </span>
+        <span class="brand-copy">
+          <span class="brand-title">Spider VPN</span>
+        </span>
+      </div>
+      <nav aria-label="主导航">
+        <button data-page="home" class="nav active"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>首页</button>
+        <button data-page="lines" class="nav"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16M4 16h16"/><circle cx="9" cy="8" r="2"/><circle cx="15" cy="16" r="2"/></svg>线路</button>
+        <button data-page="apps" class="nav"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.8"/><rect x="14" y="3" width="7" height="7" rx="1.8"/><rect x="3" y="14" width="7" height="7" rx="1.8"/><rect x="14" y="14" width="7" height="7" rx="1.8"/></svg>应用</button>
+        <button data-page="settings" class="nav"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h7m4 0h7M3 17h11m4 0h3"/><circle cx="12" cy="7" r="2"/><circle cx="16" cy="17" r="2"/></svg>设置</button>
+      </nav>
+      <div class="sidebar-bottom"><div id="mini-status" class="mini-status">正在读取连接状态</div></div>
+    </aside>
+    <main id="main" tabindex="-1" aria-label="页面内容"><div class="empty"><div class="loader"></div><h1>正在读取连接状态</h1></div></main>
+  </div>
+  <div id="drawer" class="drawer-backdrop" hidden></div>
+  <div id="dialog-root" hidden></div>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <div id="hint-layer" role="tooltip" popover="manual" hidden></div>
+  <script src="app.js"></script>
+</body>
+</html>
