@@ -1537,9 +1537,8 @@ r100（有 `.exe` 拖放、无 `.lnk` 解析）`.lnk` 红 / `.exe` 绿 —— �
 
 ### 4.17 连接等待态：名单程序退出后自动连（A5，**r55 落地**）
 
-> 对应 旧版的 `WebPendingConnection` + `ContinueTCWebConnection`。判据从
-> 「NinjaTrader 在不在跑」换成 §8.6 的 `RunningPrograms`（名单内程序），
-> 这样「交易软件」的定义只有一处。
+> 宿主用 `PendingConnect` 保存连接等待态，由 `poll_pending_connect` 根据 §8.6 的
+> `RunningPrograms` 判断名单内的程序是否已退出。
 
 **进入**：点「连接」→ `guard-precheck` 报出名单程序在跑 → 弹 `Scope=guard-running` 确认框
 （r54 的连接侧）→ 用户点**「先退出程序」**（`cancelDialog`）。此时才进等待态；

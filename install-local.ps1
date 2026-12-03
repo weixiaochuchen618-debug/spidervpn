@@ -43,6 +43,19 @@ if ($srcHash -ne $dstHash) {
     throw "安装校验失败：目标文件与构建产物不一致（可能是复制被拦或磁盘问题）。源=$srcHash 目标=$dstHash"
 }
 
+# 无控制台启动器：主程序提权/重启时会拉起它。必须与主程序同版本，
+# 否则本地升级后仍在跑上一版的启动器。
+$uiExe = Join-Path $src 'spidervpn-ui.exe'
+if (Test-Path -LiteralPath $uiExe) {
+    $destUi = Join-Path $dest 'spidervpn-ui.exe'
+    Copy-Item $uiExe $destUi -Force
+    if ((Get-FileHash $uiExe -Algorithm SHA256).Hash -ne (Get-FileHash $destUi -Algorithm SHA256).Hash) {
+        throw '安装校验失败：spidervpn-ui.exe 与构建产物不一致'
+    }
+} else {
+    Write-Warning '缺 spidervpn-ui.exe；提权重启可能不可用'
+}
+
 $loader = Join-Path $src 'WebView2Loader.dll'
 if (Test-Path $loader) {
     Copy-Item $loader (Join-Path $dest 'WebView2Loader.dll') -Force
