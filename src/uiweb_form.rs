@@ -257,6 +257,9 @@ pub struct FormState {
     mobile_form: bool,
     mobile_name: String,
     mobile_dns: String,
+    /// 「高级：DNS」是否展开。默认收起：1.1.1.1 是可用默认值，不该占主流程；
+    /// 只有上一次因为 DNS 失败时，才自动展开并把原因写在字段旁边。
+    mobile_dns_advanced: bool,
     /// 待确认撤销的设备公钥。非空时页面显示确认层——撤销是不可逆的写操作，
     /// 与「删除线路」同一条规矩：点一下就执行是回归。
     pub pending_revoke: Option<String>,
@@ -426,6 +429,8 @@ impl FormState {
         Self {
             view: View::Devices,
             line_id: line_id.to_string(),
+            // 名字先给一个能直接用的默认值：用户点「开始添加」后只剩一件事——扫码。
+            mobile_name: "我的手机".into(),
             mobile_dns: crate::ipc::mobile::DEFAULT_DNS.into(),
             generation: 1,
             ..Self::blank()
@@ -754,6 +759,7 @@ impl FormState {
             mobile_form: false,
             mobile_name: String::new(),
             mobile_dns: String::new(),
+            mobile_dns_advanced: false,
             pending_revoke: None,
             pending_forget: None,
             agents_lane: 0,
@@ -1755,39 +1761,100 @@ impl FormState {
         })
     }
 
+    /// 「添加手机」这一块：只留一件事——给手机起个名字，然后出二维码。
+    ///
+    /// 产品口径：
+    /// - 名称是唯一必填项，且预填「我的手机」；用户点「开始添加」后只剩扫码。
+    /// - DNS 有可用默认值（1.1.1.1），收进「高级」，不占主流程；只有上一次因为
+    ///   DNS 失败时才自动展开，并把原因写在字段旁边。
+    /// - 每个输入框前面都有可见标签：前端只把 `Label` 当 `aria-label`，没有标签的
+    ///   输入框在页面上就是一只空盒子。
+    /// - 整块放进 `panel`（`wf-stack`）：卡片本身不是 flex 容器，直接塞两个 `input`
+    ///   会贴在一起，看起来像重叠。
     fn render_mobile(&self, body: &mut Vec<Value>, tunnel_up: bool) {
         let mobile = &self.devices["mobile"];
+        let mut block: Vec<Value> = Vec::new();
         match mobile["state"].as_str() {
             Some("pending") => {
                 let name = mobile["name"].as_str().unwrap_or("手机");
-                body.push(muted(&format!("「{name}」的接入尚未完成。")));
-                body.push(row(vec![
+                block.push(json!({"Kind":"text","Level":3,"Text":"添加手机"}));
+                block.push(muted(&format!(
+                    "「{name}」还没完成接入。用手机上的 WireGuard 扫完二维码后，回到这里点「继续接入」。"
+                )));
+                block.push(row(vec![
                     button("mobile-resume", "MobileResume", "继续接入", "primary", false),
                     button("mobile-cancel", "MobileCancel", "作废邀请", "ghost", false),
                 ]));
             }
             Some("unknown") => {
-                body.push(text_tone("手机邀请的签发结果未知。请等邀请过期后刷新设备列表。", "warn"));
+                block.push(json!({"Kind":"text","Level":3,"Text":"添加手机"}));
+                block.push(text_tone(
+                    "手机邀请的签发结果未知。请等邀请过期后刷新设备列表。",
+                    "warn",
+                ));
             }
             Some("ready") if tunnel_up && self.mobile_form => {
-                body.push(input("mobile-name", "MobileName", "手机名称", &self.mobile_name, 64));
-                body.push(input("mobile-dns", "MobileDns", "IPv4 DNS", &self.mobile_dns, 15));
-                body.push(muted("使用手机上的 WireGuard 扫码。二维码显示两分钟，关闭后可从设备列表撤销该手机。"));
-                body.push(row(vec![
+                block.push(json!({"Kind":"text","Level":3,"Text":"添加手机"}));
+                block.push(muted("用手机上的 WireGuard 扫二维码即可加入。二维码显示两分钟。"));
+                block.push(json!({
+                    "Kind":"text",
+                    "Text":"手机名称",
+                    "Hint":"只用来在这台电脑上认出这部手机，之后可以改。",
+                }));
+                block.push(input(
+                    "mobile-name",
+                    "MobileName",
+                    "手机名称",
+                    &self.mobile_name,
+                    64,
+                ));
+
+                // DNS 默认 1.1.1.1：默认值不该占用主流程。收起不等于藏起来——
+                // 服务器连不上默认解析器时，`absorb_mobile` 会把它展开。
+                let mut advanced = vec![
+                    field_label("IPv4 DNS"),
+                    input("mobile-dns", "MobileDns", "IPv4 DNS", &self.mobile_dns, 15),
+                    muted(&format!(
+                        "手机经隧道查询域名时使用的解析器。默认 {}，一般不用改。",
+                        crate::ipc::mobile::DEFAULT_DNS
+                    )),
+                ];
+                if self.mobile_dns_advanced {
+                    advanced.push(muted(
+                        "上一次生成失败与 DNS 有关：换一个这台服务器能访问的 IPv4 解析器再试。",
+                    ));
+                }
+                block.push(details(
+                    "mobile-dns-advanced",
+                    &format!("高级：DNS（默认 {}）", crate::ipc::mobile::DEFAULT_DNS),
+                    advanced,
+                    self.mobile_dns_advanced,
+                ));
+                block.push(row(vec![
                     button("mobile-add", "MobileAdd", "生成二维码", "primary", false),
                     button("mobile-close", "MobileClose", "取消", "ghost", false),
                 ]));
             }
             Some("ready") if tunnel_up => {
-                body.push(row(vec![button("mobile-open", "MobileOpen", "添加手机", "primary", false)]));
+                block.push(json!({"Kind":"text","Level":3,"Text":"添加手机"}));
+                block.push(muted("用手机上的 WireGuard 扫码加入这条线路。"));
+                block.push(row(vec![button(
+                    "mobile-open",
+                    "MobileOpen",
+                    "开始添加",
+                    "primary",
+                    false,
+                )]));
             }
             Some("unavailable") => {
+                block.push(json!({"Kind":"text","Level":3,"Text":"添加手机"}));
                 if let Some(reason) = mobile["reason"].as_str() {
-                    body.push(muted(reason));
+                    block.push(muted(reason));
                 }
             }
             _ => return,
         }
+        body.push(panel(block));
         body.push(json!({"Kind":"rule"}));
     }
 
@@ -1825,7 +1892,22 @@ impl FormState {
             if !self.notice.is_empty() {
                 body.push(text_tone(&self.notice, self.notice_tone));
             }
-            body.push(muted(&format!(
+
+            let tunnel_up = self
+                .devices
+                .get("tunnel")
+                .and_then(|tunnel| tunnel.get("up"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            // 先给一句结论，技术细节收进「服务器详情」：默认视线里只有
+            // 「这台服务器现在怎么样」和「下一步能做什么」。
+            body.push(text_tone(
+                if tunnel_up { "通道运行中" } else { "通道未运行" },
+                if tunnel_up { "ok" } else { "warn" },
+            ));
+
+            let mut facts: Vec<Value> = Vec::new();
+            facts.push(muted(&format!(
                 "服务器：{}@{}:{}（接口 {}，UDP {}，网段 {}）",
                 field("user"),
                 field("host"),
@@ -1834,23 +1916,13 @@ impl FormState {
                 udp,
                 field("subnet")
             )));
-            body.push(muted(&format!("主机指纹：{}", field("fingerprint"))));
-
-            let tunnel_up = self
-                .devices
-                .get("tunnel")
-                .and_then(|tunnel| tunnel.get("up"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            facts.push(muted(&format!("主机指纹：{}", field("fingerprint"))));
             match self.devices.get("tunnel").filter(|value| !value.is_null()) {
-                None => body.push(text_tone(
-                    "隧道：接口不存在（服务没起来）。",
-                    "warn",
-                )),
+                None => facts.push(text_tone("隧道：接口不存在（服务没起来）。", "warn")),
                 Some(tunnel) => {
                     let up = tunnel.get("up").and_then(Value::as_bool).unwrap_or(false);
                     if !up {
-                        body.push(text_tone("隧道：接口不存在（服务没起来）。", "warn"));
+                        facts.push(text_tone("隧道：接口不存在（服务没起来）。", "warn"));
                     } else {
                         let handshake = tunnel
                             .get("latestHandshake")
@@ -1858,7 +1930,7 @@ impl FormState {
                             .unwrap_or(0);
                         let rx = tunnel.get("rxBytes").and_then(Value::as_u64).unwrap_or(0);
                         let tx = tunnel.get("txBytes").and_then(Value::as_u64).unwrap_or(0);
-                        body.push(muted(&format!(
+                        facts.push(muted(&format!(
                             "隧道：运行中，{}，合计收 {} / 发 {}",
                             ago_text(handshake),
                             bytes_text(rx),
@@ -1867,6 +1939,13 @@ impl FormState {
                     }
                 }
             }
+            // 正常时收起；通道没起来时自动展开——这时「为什么」比「什么」重要。
+            body.push(details(
+                "server-details",
+                "服务器详情",
+                facts,
+                !tunnel_up,
+            ));
 
             body.push(json!({"Kind":"rule"}));
             if self.pending_revoke.is_none() {
@@ -1900,7 +1979,11 @@ impl FormState {
             // 服务没起来时设备清单根本读不到：不写「0 台」，那会被读成「一台都没接」。
             let listed: &[Value] = if tunnel_up { &devices } else { &[] };
             if tunnel_up {
-                body.push(muted(&format!("已登记的设备（{} 台）", devices.len())));
+                body.push(json!({
+                    "Kind":"text",
+                    "Level":3,
+                    "Text": format!("已登记的设备（{} 台）", devices.len()),
+                }));
                 if devices.is_empty() {
                     body.push(muted("这台服务器上还没有任何设备。"));
                 }
@@ -1933,17 +2016,17 @@ impl FormState {
                 } else {
                     format!("{kind} {name}（{address}）")
                 };
-                body.push(muted(&format!(
-                    "{title}{}",
-                    if mine { "（本机）" } else { "" }
-                )));
+                body.push(json!({
+                    "Kind":"text",
+                    "Text": format!("{title}{}", if mine { "（本机）" } else { "" }),
+                }));
                 let seen = if endpoint.is_empty() || endpoint == "(none)" {
                     String::new()
                 } else {
                     format!("，对端 {endpoint}")
                 };
                 body.push(muted(&format!(
-                    "  {key}… · {} · 收 {} / 发 {}{seen}",
+                    "{key}… · {} · 收 {} / 发 {}{seen}",
                     if phone && handshake == 0 { "等待首次握手".into() } else { ago_text(handshake) },
                     bytes_text(rx),
                     bytes_text(tx)
@@ -1953,6 +2036,7 @@ impl FormState {
                 }
                 // 改名输入框：只替换这一行的按钮，其它设备照常显示。
                 if self.device_rename_index == Some(index) {
+                    body.push(field_label("新名称"));
                     body.push(input("name", "DeviceName", "新名称", &self.draft, 64));
                     body.push(row(vec![
                         button(
@@ -2006,12 +2090,9 @@ impl FormState {
                 .cloned()
                 .unwrap_or_default();
             if tunnel_up && names_available && !orphans.is_empty() {
-                body.push(json!({"Kind":"rule"}));
-                body.push(muted(&format!(
-                    "已撤销设备的名称记录（{} 条）",
-                    orphans.len()
-                )));
-                body.push(muted(
+                // 孤儿记录是清理项，不是日常任务：默认收起，待确认删除时展开。
+                let mut orphan_body: Vec<Value> = Vec::new();
+                orphan_body.push(muted(
                     "这些设备已经不在隧道上，只是服务器上还留着名字。删除记录不会影响任何在线设备。",
                 ));
                 if let Some(pending) = self.pending_forget.clone() {
@@ -2023,9 +2104,9 @@ impl FormState {
                         })
                         .map(orphan_label)
                         .unwrap_or_else(|| "这条记录".to_string());
-                    body.push(text_tone(&format!("确定删除「{label}」吗？"), "warn"));
-                    body.push(muted("只删服务器上的名称记录，不触碰隧道与邀请审计。"));
-                    body.push(row(vec![
+                    orphan_body.push(text_tone(&format!("确定删除「{label}」吗？"), "warn"));
+                    orphan_body.push(muted("只删服务器上的名称记录，不触碰隧道与邀请审计。"));
+                    orphan_body.push(row(vec![
                         button(
                             "forget-confirm",
                             "ForgetDeviceRecord",
@@ -2052,8 +2133,8 @@ impl FormState {
                         } else {
                             format!(" · 更新于 {}", updated.chars().take(19).collect::<String>())
                         };
-                        body.push(muted(&format!("记录 {}{seen}", orphan_label(orphan))));
-                        body.push(row(vec![button(
+                        orphan_body.push(muted(&format!("记录 {}{seen}", orphan_label(orphan))));
+                        orphan_body.push(row(vec![button(
                             &format!("forget-{index}"),
                             "ForgetDeviceRecord",
                             "删除记录",
@@ -2062,10 +2143,18 @@ impl FormState {
                         )]));
                     }
                 }
+                body.push(json!({"Kind":"rule"}));
+                body.push(details(
+                    "orphan-names",
+                    &format!("已撤销设备的名称记录（{} 条）", orphans.len()),
+                    orphan_body,
+                    self.pending_forget.is_some(),
+                ));
             }
             // 卸载通道服务：预览只读，确认后才真执行。入口放在设备清单下方，
             // 因为它影响的是这台服务器上的所有设备，而不只是本机。
             body.push(json!({"Kind":"rule"}));
+            body.push(json!({"Kind":"text","Level":3,"Text":"服务器维护"}));
             if self.uninstall_running {
                 body.push(muted("正在处理服务器上的通道服务…"));
             } else if self.uninstall_preview.is_null() {
@@ -2159,7 +2248,9 @@ impl FormState {
             "Generation": self.generation,
             "Title": "服务器与设备",
             "Description": "",
-            "Nodes": [card(body)],
+            // 卡片本身不是 flex 容器：整页再包一层 `wf-stack`，标题、说明、规则、
+            // 表单和清单之间才有统一的 11px 节奏（否则段落会贴在一起）。
+            "Nodes": [card(vec![panel(body)])],
             "PageActions": [],
             "Actions": [],
         })
@@ -4766,6 +4857,17 @@ impl FormState {
             }
             ("click", View::Devices) if matches!(id, "mobile-open" | "mobile-close") => {
                 self.mobile_form = id == "mobile-open";
+                if self.mobile_form {
+                    // 两个字段都给可用的默认值：打开表单就能直接生成二维码。
+                    if self.mobile_name.trim().is_empty() {
+                        self.mobile_name = "我的手机".into();
+                    }
+                    if self.mobile_dns.trim().is_empty() {
+                        self.mobile_dns = crate::ipc::mobile::DEFAULT_DNS.into();
+                    }
+                } else {
+                    self.mobile_dns_advanced = false;
+                }
                 self.notice.clear();
                 self.restructure();
             }
@@ -4789,11 +4891,18 @@ impl FormState {
                         return steps;
                     }
                 }
+                // 空串 = 用默认解析器。DNS 收在「高级」里，用户没展开时不该
+                // 因为字段为空被服务器拒绝。
+                let dns = if self.mobile_dns.trim().is_empty() {
+                    crate::ipc::mobile::DEFAULT_DNS.to_string()
+                } else {
+                    self.mobile_dns.clone()
+                };
                 steps.push(Step::Long(cmd(command, &[
                     ("Id", json!(self.line_id)),
                     ("ServerId", json!(server_id)),
                     ("Name", json!(self.mobile_name)),
-                    ("Dns", json!(self.mobile_dns)),
+                    ("Dns", json!(dns)),
                 ])));
                 self.notice = if id == "mobile-cancel" { "正在核对并作废邀请…" } else { "正在核对服务器和手机授权…" }.into();
                 self.notice_tone = "muted";
@@ -5275,9 +5384,15 @@ impl FormState {
             .map(str::to_string)
             .unwrap_or_else(|| reply_message(reply, "手机接入状态未知，请刷新设备列表。"));
         self.notice_tone = if ok { "muted" } else { "warn" };
+        // 失败原因是 DNS：把「高级：DNS」展开，别让用户去找一个收起的字段。
+        if !ok && (self.notice.contains("DNS") || self.notice.contains("解析器")) {
+            self.mobile_dns_advanced = true;
+        }
         if ok || mobile.pointer("/pending/state").and_then(Value::as_str).is_some_and(|state| state != "ready") {
             self.mobile_form = false;
             self.mobile_name.clear();
+            self.mobile_dns = crate::ipc::mobile::DEFAULT_DNS.into();
+            self.mobile_dns_advanced = false;
         }
         self.restructure();
     }
@@ -6729,6 +6844,12 @@ fn with_hint(mut node: Value, hint: &str) -> Value {
 
 fn card(children: Vec<Value>) -> Value {
     json!({"Kind": "card", "Children": children})
+}
+
+/// 竖向堆叠容器（`wf-stack`）。卡片本身不是 flex 容器：直接放两个输入框会贴在一起，
+/// 所以成组的字段/说明/按钮一律先包进 `panel`。
+fn panel(children: Vec<Value>) -> Value {
+    json!({"Kind": "panel", "Children": children})
 }
 
 /// 筛选用的分段按钮：当前档用 primary 标出。
@@ -9966,6 +10087,38 @@ mod tests {
         let panel = form.render().to_string();
         assert!(panel.contains("手机 我的手机") && panel.contains("等待首次握手"));
         assert!(!panel.contains("not-in-snapshot") && !panel.contains("继续接入"));
+    }
+
+    /// DNS 有默认值：主流程只留「手机名称」；DNS 收进「高级」，失败时才展开。
+    ///
+    /// 这条同时钉住三件事：默认收起、空值走默认解析器、失败原因与 DNS 有关时
+    /// 自动展开（而不是让用户去找一个收起的字段）。
+    #[test]
+    fn mobile_form_keeps_dns_out_of_the_main_path_until_it_fails() {
+        let mut form = devices_page(true);
+        form.devices["mobile"] = json!({"state":"ready"});
+        form.mobile_form = true;
+        let page = form.render();
+        let details = node(&page["Nodes"], "mobile-dns-advanced").expect("DNS 高级区");
+        assert_eq!(details["Open"], json!(false), "默认收起：{page}");
+        assert!(page.to_string().contains("手机名称"), "名称要有可见标签：{page}");
+
+        // 空 DNS 走默认值：字段收起时不该因为空串被服务器拒绝。
+        form.mobile_dns.clear();
+        let steps = form.event(&json!({"Event":"click","Id":"mobile-add"}));
+        let [Step::Long(command)] = steps.as_slice() else {
+            panic!("should submit mobile setup")
+        };
+        assert!(command.contains("\"Dns\":\"1.1.1.1\""), "{command}");
+
+        // 服务器说 DNS 不通：高级区自动展开，表单留着让用户改完再试。
+        form.absorb_mobile(&json!({"ok":false,"serverMobile":{
+            "error":"VPS 未能通过 1.1.1.1:53 完成 DNS 查询。请填写这台服务器可访问的 IPv4 解析器。"
+        }}));
+        assert!(form.mobile_form, "DNS 失败后表单要留着");
+        let page = form.render();
+        let details = node(&page["Nodes"], "mobile-dns-advanced").expect("DNS 高级区");
+        assert_eq!(details["Open"], json!(true), "失败后要展开：{page}");
     }
 
     fn devices_page(names_available: bool) -> FormState {
