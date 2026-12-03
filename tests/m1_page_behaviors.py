@@ -97,6 +97,16 @@ def scenario_lines(session: WebSession, check: Checker) -> None:
     check.check("使用中徽标", "使用中" in session.text("#main"))
     check.check("未测试徽标", "未测试" in session.text("#main"))
 
+    phone_entry = "#main [data-testid=line-card] [data-action=lineMobile]"
+    check.check("可管理的线路卡片直接显示添加手机",
+                session.exists(f"{phone_entry}[data-id=jp]")
+                and not session.exists(f"{phone_entry}[data-id=hk]"))
+    session.clear()
+    check.check("添加手机携带对应的线路",
+                session.click(f"{phone_entry}[data-id=jp]")
+                and [message.get("Id") for message in session.intents("lineMobile")] == ["jp"])
+    session.push("lines", state)
+
     opened = session.click("#main [data-action=details][data-id=jp]")
     check.check("能打开线路抽屉", opened and session.exists("#drawer [role=dialog]"))
     check.check("抽屉里有重命名", session.exists("#drawer [data-action=rename]"))

@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{exit, pairing, ssh};
 
-const ENTRY: &str = "/usr/local/libexec/spidervpn-desktop-pair";
+pub(super) const ENTRY: &str = "/usr/local/libexec/spidervpn-desktop-pair";
 const MISSING: &str = "SPIDERVPN_DESKTOP_PAIR_NOT_INSTALLED";
 
 fn command(action: &str, args: &[&str]) -> String {

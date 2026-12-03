@@ -252,6 +252,9 @@ use tao::platform::windows::WindowExtWindows;
 use tao::window::{Icon as WindowIcon, Theme, WindowBuilder};
 use wry::{WebView, WebViewBuilder};
 
+#[cfg(windows)]
+mod mobile_qr;
+
 /// Edge WebView2 / wry 0.57 默认会传入 EnvironmentOptions.AdditionalBrowserArguments，
 /// 从而覆盖 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 环境变量。仅在测试/调试且显式启用
 /// `SPIDERVPN_ROOT` 隔离数据时转发该环境变量，确保自动化界面验收可通过 CDP 连接，
@@ -1240,6 +1243,10 @@ pub fn run(
     // 托盘是 build 之后才建好的，而首屏状态在更早就算好了：进循环第一圈补推一次，
     // 让页面拿到真实的 trayAvailable（否则「托盘不可用」永远显示不出来）。
     // （首帧快照的推送由事件循环里「页面 ready 前周期重推」负责，见下。）
+    #[cfg(windows)]
+    let mut mobile_panel: Option<(String, String, mobile_qr::Panel)> = None;
+    let mobile_root = std::path::PathBuf::from(root);
+    let mut mobile_cleanup_at = std::time::Instant::now();
     event_loop.run(move |event, _, control_flow| {
         if let Some(theme_opt) = pending_theme.borrow_mut().take() {
             window.set_theme(theme_opt);
@@ -1249,6 +1256,34 @@ pub fn run(
         // 只在事件时推会让空闲页面在 10 秒后自己变旧（横幅 + 标题降级成「状态未知」）。
         let ready_now = webui_event.borrow().ready;
         let is_hidden = hidden_in_tray.get();
+        if mobile_cleanup_at <= std::time::Instant::now() {
+            crate::ipc::mobile::expire(&mobile_root);
+            mobile_cleanup_at = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        }
+        #[cfg(windows)]
+        let dismiss_mobile = |panel: &mut Option<(String, String, mobile_qr::Panel)>| {
+            if panel.take().is_some() {
+                if let Some(w) = slot_for_tray.borrow().as_ref() {
+                    let _ = w.set_visible(true);
+                    if window.is_visible() && !window.is_minimized() {
+                        let _ = w.focus();
+                    }
+                }
+            }
+        };
+        #[cfg(windows)]
+        if let Some((id, _, panel)) = mobile_panel.as_ref() {
+            let showing = !is_hidden && window.is_visible() && !window.is_minimized();
+            let current_server = webui_event.borrow().form.as_ref()
+                .is_some_and(|form| form.devices.pointer("/server/id").and_then(Value::as_str) == Some(id.as_str()));
+            if !panel.is_open() || !showing || !current_server {
+                dismiss_mobile(&mut mobile_panel);
+            } else if matches!(&event, Event::WindowEvent {
+                event: WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }, ..
+            }) {
+                panel.resize();
+            }
+        }
         // 这一帧的「有没有部署没跑完」。**同一帧内只问一次**：关窗判定、托盘退出判定、
         // 快照节拍、托盘提示都用它，四处看到的必须是同一个答案。
         // 跨帧不缓存：部署刚跑完的那一秒，窗口就该能关掉。
@@ -1604,6 +1639,49 @@ pub fn run(
             operations.borrow_mut().complete(host);
             let host_state: Value =
                 serde_json::from_str(&host.state).unwrap_or(Value::Null);
+            #[cfg(windows)]
+            let host_state = {
+                let mut state = host_state;
+                if host.terminal {
+                    if let Some(revoked) = state.pointer("/serverRevoke/publicKey").and_then(Value::as_str) {
+                        if mobile_panel.as_ref().is_some_and(|(_, key, _)| key == revoked) {
+                            dismiss_mobile(&mut mobile_panel);
+                        }
+                    }
+                    if let Some(id) = state.pointer("/serverMobile/qrId").and_then(Value::as_str) {
+                        let qr = crate::ipc::mobile::take_qr(id);
+                        let server = state.pointer("/serverMobile/serverId").and_then(Value::as_str).unwrap_or("");
+                        let key = state.pointer("/serverMobile/device/publicKey").and_then(Value::as_str).unwrap_or("");
+                        let can_show = !is_hidden && window.is_visible() && !window.is_minimized()
+                            && !server.is_empty()
+                            && webui_event.borrow().form.as_ref().is_some_and(|current| {
+                                current.devices.pointer("/server/id").and_then(Value::as_str) == Some(server)
+                            });
+                        if can_show {
+                            dismiss_mobile(&mut mobile_panel);
+                            if let (Some(qr), Some(w)) = (qr, slot_for_tray.borrow().as_ref()) {
+                                if w.set_visible(false).is_ok() {
+                                    mobile_panel = mobile_qr::Panel::show(window.hwnd() as _, qr)
+                                        .ok()
+                                        .map(|panel| (server.to_string(), key.to_string(), panel));
+                                }
+                                if mobile_panel.is_none() {
+                                    let _ = w.set_visible(true);
+                                }
+                            }
+                        }
+                        if !can_show || mobile_panel.is_none() {
+                            state["serverMobile"]["message"] = serde_json::json!(
+                                "手机已授权，但二维码窗口未能显示。请撤销这台手机后重新添加。"
+                            );
+                        }
+                        if let Some(payload) = state["serverMobile"].as_object_mut() {
+                            payload.remove("qrId");
+                        }
+                    }
+                }
+                state
+            };
             let followups = webui_event.borrow_mut().finish_op(&host_state);
             let mut sync_failed = false;
             for step in followups {
@@ -1859,6 +1937,8 @@ pub fn run(
         }
 
         if let Event::WindowEvent { event: WindowEvent::CloseRequested, .. } = event {
+            #[cfg(windows)]
+            dismiss_mobile(&mut mobile_panel);
             let has_tray = match deploy_busy.as_deref() {
                 Some(msg) => tray.as_mut().is_some_and(|t| t.set_tooltip(msg)),
                 None => tray.as_ref().is_some_and(|t| t.ping_tooltip()),

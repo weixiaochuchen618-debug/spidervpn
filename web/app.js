@@ -845,7 +845,10 @@
       const autoMeta = autoRoute?.Summary
         ? `<p class="line-meta muted"><span>${item.ProfileSource === 'UserChoice' ? '已固定' : '自动选择'} · ${esc(autoRoute.Summary)}</span></p>`
         : '';
-      return `<article class="line-card${active ? ' in-use' : ''}" data-testid="line-card"><div class="line-card-head"><button class="name-button" data-detail="${esc(item.Id)}">${homeMark}<span class="line-name">${esc(item.Name)}</span></button><span class="badge ${status.tone}" data-testid="line-status">${esc(status.label)}</span></div>${autoMeta}<p class="line-reason muted" data-testid="line-reason">${esc(status.reason || '')}</p><div class="line-card-metrics">${metrics}</div>${outcome ? `<div class="outcome-row">${outcome}</div>` : ''}${feedback}<div class="actions">${protocolPick(item, active)}<span class="grow" aria-hidden="true"></span>${primary}${button('详情','details',item.Id,'small ghost')}</div></article>`;
+      const mobileEntry = !limit && item.CanInvite && item.ServerRecordId
+        ? button('添加手机','lineMobile',item.Id,'small',entryBusy())
+        : '';
+      return `<article class="line-card${active ? ' in-use' : ''}" data-testid="line-card"><div class="line-card-head"><button class="name-button" data-detail="${esc(item.Id)}">${homeMark}<span class="line-name">${esc(item.Name)}</span></button><span class="badge ${status.tone}" data-testid="line-status">${esc(status.label)}</span></div>${autoMeta}<p class="line-reason muted" data-testid="line-reason">${esc(status.reason || '')}</p><div class="line-card-metrics">${metrics}</div>${outcome ? `<div class="outcome-row">${outcome}</div>` : ''}${feedback}<div class="actions">${protocolPick(item, active)}<span class="grow" aria-hidden="true"></span>${primary}${mobileEntry}${button('详情','details',item.Id,'small ghost')}</div></article>`;
     }).join('')}</div>`;
   }
   function guardCard() {

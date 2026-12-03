@@ -151,6 +151,10 @@ fn main() -> ExitCode {
         print_usage();
         return ExitCode::SUCCESS;
     }
+    if argv.iter().any(|a| a == "--version") {
+        println!("{} {}", isolation::Rewrite::PRODUCT_NAME, env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
 
     // 1. 隔离：路径、互斥前缀、旧版运行检测。不通过就什么都不做。
     if let Err(e) = isolation::check() {
@@ -3749,6 +3753,7 @@ const FLAG_ARGS: &[&str] = &[
     "--headless",
     "--keep-guard",
     "--help",
+    "--version",
     "--history",
     "--lines",
     "--ping",

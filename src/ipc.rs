@@ -28,6 +28,8 @@ use crate::guard::elevate::GuardAction;
 use crate::pairhost;
 use crate::serverstore;
 
+pub(crate) mod mobile;
+
 use interprocess::local_socket::prelude::*;
 use interprocess::local_socket::{GenericNamespaced, ListenerOptions};
 
@@ -274,6 +276,9 @@ pub fn handle_line_with(line: &str, ctx: &Ctx) -> String {
         Some("server-probe") => server_probe_json(ctx, line),
         // 「服务器与设备」：只读。按线路找到服务器记录，读一次隧道与设备列表。
         Some("server-devices") => server_devices_json(ctx, line),
+        Some(action @ ("server-mobile-add" | "server-mobile-resume" | "server-mobile-cancel")) => {
+            mobile::handle(ctx, line, action)
+        }
         // 设备改名（C1）：只写服务器上的 device-names.json，按公钥定位。
         Some("server-device-rename") => server_device_rename_json(ctx, line),
         // 删除已撤销设备的名称记录（C1）：只清服务器上的 device-names.json。
@@ -5487,6 +5492,7 @@ pub fn operation_budget(raw: &str, ctx: &Ctx) -> f64 {
         // （上传脚本 + 可能生成 3072 位密钥 + 重启服务），与 `invite-init` 同一量级。
         Some("invite-preflight") => 300.0,
         Some("server-devices") => 40.0,
+        Some("server-mobile-add" | "server-mobile-resume" | "server-mobile-cancel") => 180.0,
         // 改名多一次推脚本 + 写名称文件；服务器慢时别让它被说成卡住。
         Some("server-device-rename") => 60.0,
         Some("server-device-forget") => 60.0,
@@ -9219,9 +9225,10 @@ fn line_server(ctx: &Ctx, line_id: &str) -> Result<LineServer, String> {
     };
     let records = crate::serverstore::list(&ctx.root).map_err(|error| error.message)?;
     let wanted = host_from_line_name(&line.name);
-    let record = records
+    let record = pairhost::server_for_line(&ctx.root, &line.id, &records)
+        .or_else(|| records
         .iter()
-        .find(|item| wanted.as_deref() == Some(item.host.as_str()))
+        .find(|item| wanted.as_deref() == Some(item.host.as_str())))
         // 线路被改过名时退回「只有一条记录」：那是绝大多数情况，比直接报错有用。
         .or_else(|| (records.len() == 1).then(|| &records[0]))
         .ok_or_else(|| {
@@ -9325,6 +9332,21 @@ fn line_add_compatible_json(ctx: &Ctx, raw: &str) -> String {
     .to_string()
 }
 
+fn device_json(device: &crate::deploy::PeerInfo, name: &str, this_device: bool, mobile: bool) -> serde_json::Value {
+    serde_json::json!({
+        "address": device.host(),
+        "name": name,
+        "mobile": mobile,
+        "publicKey": device.public_key,
+        "shortKey": device.public_key.chars().take(8).collect::<String>(),
+        "handshake": device.handshake,
+        "rxBytes": device.rx_bytes,
+        "txBytes": device.tx_bytes,
+        "endpoint": device.endpoint,
+        "thisDevice": this_device,
+    })
+}
+
 fn server_devices_json(ctx: &Ctx, raw: &str) -> String {
     let parsed = serde_json::from_str::<serde_json::Value>(raw).ok();
     let line_id = parsed
@@ -9377,6 +9399,15 @@ fn server_devices_json(ctx: &Ctx, raw: &str) -> String {
             .unwrap_or("")
             .to_string()
     };
+    let mobile = mobile::State::load(&ctx.root, &record.id);
+    let matching_line = pairhost::line_hosts(&ctx.root).iter().any(|(id, host)| {
+        id == &line_id && host.eq_ignore_ascii_case(&record.host)
+    });
+    let mobile_panel = match &mobile {
+        Err(error) => serde_json::json!({"state":"unavailable","reason":error}),
+        Ok(_) if !matching_line => serde_json::json!({"state":"unavailable","reason":"这条线路与服务器记录的地址不匹配。"}),
+        Ok(state) => state.panel(),
+    };
 
     // 本机是哪一台：拿 `client.conf` 的私钥算出公钥，与设备列表比对。
     // 这一步只在**本机**做，不需要额外 SSH。
@@ -9393,17 +9424,10 @@ fn server_devices_json(ctx: &Ctx, raw: &str) -> String {
                 .devices
                 .iter()
                 .map(|device| {
-                    serde_json::json!({
-                        "address": device.host(),
-                        "name": name_of(&device.public_key),
-                        "publicKey": device.public_key,
-                        "shortKey": &device.public_key.chars().take(8).collect::<String>(),
-                        "handshake": device.handshake,
-                        "rxBytes": device.rx_bytes,
-                        "txBytes": device.tx_bytes,
-                        "endpoint": device.endpoint,
-                        "thisDevice": own_key.as_deref() == Some(device.public_key.as_str()),
-                    })
+                    let phone = mobile.as_ref().ok().and_then(|state| state.phone_name(&device.public_key));
+                    let name = name_of(&device.public_key);
+                    let name = if name.is_empty() { phone.unwrap_or("") } else { &name };
+                    device_json(device, name, own_key.as_deref() == Some(device.public_key.as_str()), phone.is_some())
                 })
                 .collect()
         })
@@ -9467,6 +9491,7 @@ fn server_devices_json(ctx: &Ctx, raw: &str) -> String {
             // 名字服务不可用时页面要如实说「改名不可用」，而不是给一个点了报错的按钮。
             "namesAvailable": names_error.is_empty(),
             "namesError": names_error,
+            "mobile": mobile_panel,
             "devices": devices,
             "orphanNames": orphan_names,
         },
@@ -9501,6 +9526,7 @@ fn server_revoke_json(ctx: &Ctx, raw: &str) -> String {
             .to_string()
     };
     let line_id = field("Id");
+    let server_id = field("ServerId");
     let public_key = field("PublicKey");
     if public_key.len() != 44
         || !public_key
@@ -9513,7 +9539,7 @@ fn server_revoke_json(ctx: &Ctx, raw: &str) -> String {
         record,
         spec,
         credential,
-    } = match line_server(ctx, &line_id) {
+    } = match if server_id.is_empty() { line_server(ctx, &line_id) } else { server_by_id(ctx, &server_id) } {
         Ok(server) => server,
         Err(message) => return refuse_revoke(&message),
     };
@@ -9532,6 +9558,9 @@ fn server_revoke_json(ctx: &Ctx, raw: &str) -> String {
             "这是本机正在用的密钥。撤销它会让这台电脑立刻失去隧道，请从别的设备上操作。",
         );
     }
+    if let Err(error) = mobile::stop_retry(&ctx.root, &record.id, &public_key) {
+        return refuse_revoke(&error);
+    }
     let ack = match crate::deploy::revoke_peer(
         &record.target(),
         &credential,
@@ -9543,12 +9572,14 @@ fn server_revoke_json(ctx: &Ctx, raw: &str) -> String {
         Ok(ack) => ack,
         Err(error) => return refuse_revoke(&error.to_string()),
     };
+    mobile::forget_revoked(&ctx.root, &record.id, &public_key);
     serde_json::json!({
         "ok": true,
         "serverRevoke": {
             "publicKey": ack.public_key,
             "peers": ack.peers,
             "address": record.address(),
+            "mobile": mobile::State::load(&ctx.root, &record.id).ok().map(|state| state.panel()),
         },
     })
     .to_string()
@@ -10250,6 +10281,7 @@ pub fn is_long_command(line: &str) -> bool {
             | Some("server-probe")
             // 设备列表要一次 SSH 往返（读隧道与每台设备），不能同步做。
             | Some("server-devices")
+            | Some("server-mobile-add" | "server-mobile-resume" | "server-mobile-cancel")
             // 设备改名也要 SSH（推脚本 + 写服务器上的名字文件）。
             | Some("server-device-rename")
             | Some("server-device-forget")

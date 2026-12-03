@@ -2,7 +2,7 @@
 
 Windows 桌面 VPN 客户端。自带服务器部署、线路管理、交易程序直连阻断，单文件可执行程序，装完即用。
 
-> 当前版本：**0.1.9**（Windows 10/11 x64）
+> 当前版本：**0.2.0**（Windows 10/11 x64）
 
 Spider VPN 不绑定任何服务商。它管理的是**你自己的服务器**：一台 Linux VPS、一份 WireGuard 配置，或者任意支持 socks 的本地客户端。所有线路、密钥、连接记录都留在本机 `C:\SpiderVPN\data`，程序不向任何第三方上报。
 
@@ -84,11 +84,11 @@ Spider VPN 不绑定任何服务商。它管理的是**你自己的服务器**�
 
 ### 方式一：安装包（推荐）
 
-1. 到 [Releases](https://github.com/weixiaochuchen618-debug/spidervpn/releases) 下载 `SpiderVPN-0.1.9-windows-x64-Setup.exe`
+1. 到 [Releases](https://github.com/weixiaochuchen618-debug/spidervpn/releases) 下载 `SpiderVPN-0.2.0-windows-x64-Setup.exe`
 2. 双击运行并批准 Windows 管理员权限提示，按向导完成安装
 3. 从桌面或开始菜单打开 **Spider VPN**
 
-或下载便携压缩包 `SpiderVPN-0.1.9-windows-x64.zip`，解压后双击 **一键安装.cmd** 即可安装。
+或下载便携压缩包 `SpiderVPN-0.2.0-windows-x64.zip`，解压后双击 **一键安装.cmd** 即可安装。
 
 程序安装在 `C:\SpiderVPN`，一般代理模式可直接运行；如需启用 **TUN 全局模式** 或内核级交易保护，可在软件内直接点击切换并确认 UAC 提权，或右键快捷方式选择「以管理员身份运行」。
 
@@ -96,7 +96,7 @@ Spider VPN 不绑定任何服务商。它管理的是**你自己的服务器**�
 
 ### 方式二：免安装
 
-下载并解压 `SpiderVPN-0.1.9-windows-x64.zip` 后，直接双击 **直接运行（免安装）.cmd**。数据仍固定在 `C:\SpiderVPN\data`，与程序放哪无关，换目录不会丢配置。
+下载并解压 `SpiderVPN-0.2.0-windows-x64.zip` 后，直接双击 **直接运行（免安装）.cmd**。数据仍固定在 `C:\SpiderVPN\data`，与程序放哪无关，换目录不会丢配置。
 
 ### 系统要求
 
@@ -125,6 +125,12 @@ spidervpn.exe --server-setup root@203.0.113.10
 ### 加一台新电脑
 
 已连通的电脑上：线路页 →「邀请其他电脑」→ 生成邀请码 → 新电脑输入。
+
+### 加一台手机
+
+在线路页的自建线路卡片上点「添加手机」，填写名称和 IPv4 DNS。用 iOS 或 Android 的 WireGuard 扫描主窗口里的二维码，保存并启用隧道。点「返回设备列表」后刷新，即可查看该手机的握手和收发流量。需要移除手机时，可在设备列表中单独撤销它。
+
+此功能使用标准 WireGuard UDP 连接，需要桌面能访问 VPS 的邀请接收端口。首次使用前，在「邀请其他电脑」里开启接收服务。二维码关闭后，如需再扫码，请先撤销这台手机，再重新添加。
 
 ### 保护交易终端
 

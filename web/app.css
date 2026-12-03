@@ -308,7 +308,7 @@ select{padding:8px 12px;background:var(--surface);color:var(--ink);border:1px so
 .line-card-metrics .line-sub{font-size:11.5px;color:var(--muted);display:block;margin-bottom:2px}
 .line-card-metrics .trend{color:var(--color-accent)}
 .line-card-metrics .trend svg{width:96px;height:26px;display:block}
-.line-card .actions{display:flex;gap:8px;flex-wrap:nowrap;align-items:center;margin-top:12px}
+.line-card .actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px}
 .line-card .actions .grow{flex:1 1 auto;min-width:0}
 .home-mark{color:var(--color-accent);font-size:var(--text-body);line-height:1;flex-shrink:0}
 .seg-group{display:inline-flex;border:1px solid var(--border);border-radius:var(--radius-sm);overflow:hidden;background:var(--seg-track);padding:2.5px;gap:2px}

@@ -3873,7 +3873,7 @@ pub mod join {
     /// 第一次试就是个无解的错误。
     ///
     /// 表外的值仍然拒绝：把不认识的状态猜成「可以继续」等于把所有状态校验作废。
-    fn check_status(status: &str) -> Result<(), PairError> {
+    pub(crate) fn check_status(status: &str) -> Result<(), PairError> {
         match status {
             // 新脚本（r38 起）。
             "InvitationReady" | "RetryOnly" => Ok(()),
@@ -3976,28 +3976,8 @@ pub mod join {
             }
         };
 
-        // 提交申请并取回授权密文。
-        let body = json!({ "PairRequest": enrollment.pair_request }).to_string();
-        let reply = http::post_consume(&code, &body, timeout)?;
-        let data = http::data(&reply)?;
-        let accepted = super::authorize_reply::check(
-            &data,
-            &request_id_of(&enrollment),
-            &enrollment.request_digest,
-        )?;
-
-        // 解封：只有本机私钥能开，开出来的还必须由邀请里固定的管理公钥签过名。
-        let signed = jwe::decrypt(&accepted.encrypted_authorization, &recipient_private)?;
-        let management_key = RsaJwk::parse(
-            descriptor
-                .invite
-                .get("ManagementSigningPublicKey")
-                .ok_or_else(|| invalid("邀请缺少管理签名公钥。"))?,
-        )?;
-        let authorization = super::jwk::verify_rs256(&signed, &management_key)
-            .map_err(|_| invalid("授权签名与邀请固定的身份不一致。"))?;
-        let binding = descriptor.invite.get("ServerBinding").cloned().unwrap_or(Value::Null);
-        check_authorization(&authorization, &enrollment, &binding)?;
+        let (signed, authorization) =
+            authorize_application(&code, &descriptor, &enrollment, &recipient_private, timeout)?;
 
         let device_hint = descriptor
             .invite
@@ -4016,6 +3996,38 @@ pub mod join {
             origin,
             resumed,
         )
+    }
+
+    pub(crate) fn authorize_application(
+        code: &super::Invite,
+        descriptor: &Descriptor,
+        enrollment: &Enrollment,
+        recipient_private: &rsa::RsaPrivateKey,
+        timeout: Duration,
+    ) -> Result<(String, Value), PairError> {
+        if enrollment.confirmed_fingerprint != descriptor.management_fingerprint {
+            return Err(invalid("管理签名身份与原申请不一致。"));
+        }
+        let body = json!({ "PairRequest": enrollment.pair_request }).to_string();
+        let reply = http::post_consume(code, &body, timeout)?;
+        let data = http::data(&reply)?;
+        let accepted = super::authorize_reply::check(
+            &data,
+            &request_id_of(enrollment),
+            &enrollment.request_digest,
+        )?;
+        let signed = jwe::decrypt(&accepted.encrypted_authorization, recipient_private)?;
+        let management_key = RsaJwk::parse(
+            descriptor
+                .invite
+                .get("ManagementSigningPublicKey")
+                .ok_or_else(|| invalid("邀请缺少管理签名公钥。"))?,
+        )?;
+        let authorization = super::jwk::verify_rs256(&signed, &management_key)
+            .map_err(|_| invalid("授权签名与邀请固定的身份不一致。"))?;
+        let binding = descriptor.invite.get("ServerBinding").cloned().unwrap_or(Value::Null);
+        check_authorization(&authorization, enrollment, &binding)?;
+        Ok((signed, authorization))
     }
 
     /// 授权已验过之后的所有落盘动作。在线加入与离线交接共用这一段：
@@ -4129,6 +4141,26 @@ pub mod join {
         device_name: &str,
         now_unix: i64,
     ) -> Result<(Enrollment, rsa::RsaPrivateKey, String, bool), PairError> {
+        let (enrollment, generated) =
+            prepare_application(raw_code, code, descriptor, device_name, now_unix)?;
+        pairstore::save_new(
+            root,
+            &enrollment,
+            &PrivateKeys {
+                recipient_pkcs8_b64: generated.recipient_pkcs8_b64.clone(),
+                tunnel_private_b64: generated.tunnel_private_b64.clone(),
+            },
+        )?;
+        Ok((enrollment, generated.recipient_private, generated.tunnel_private_b64, false))
+    }
+
+    pub(crate) fn prepare_application(
+        raw_code: &str,
+        code: &super::Invite,
+        descriptor: &Descriptor,
+        device_name: &str,
+        now_unix: i64,
+    ) -> Result<(Enrollment, keys::PairingKeys), PairError> {
         let generated = keys::generate()?;
         let created_at = super::rfc3339_micros(now_unix);
         let client = ClientRequest {
@@ -4180,20 +4212,7 @@ pub mod join {
             created_at_utc: created_at,
             completed_at_utc: None,
         };
-        pairstore::save_new(
-            root,
-            &enrollment,
-            &PrivateKeys {
-                recipient_pkcs8_b64: generated.recipient_pkcs8_b64.clone(),
-                tunnel_private_b64: generated.tunnel_private_b64.clone(),
-            },
-        )?;
-        Ok((
-            enrollment,
-            generated.recipient_private,
-            generated.tunnel_private_b64.clone(),
-            false,
-        ))
+        Ok((enrollment, generated))
     }
 
     /// 授权体必须绑回这一份申请：换一个字段就说明这密文不是给我们的。
@@ -4246,14 +4265,6 @@ pub mod join {
             || public_key != expected_public
             || text("RequestDigestAlgorithm") != "TC-ClientRequest-v1"
         {
-            eprintln!(
-                "AUTH_DEBUG auth={} expected_invite={} expected_request={} expected_digest={} expected_pub={}",
-                authorization,
-                enrollment.invite_id,
-                request_id_of(enrollment),
-                enrollment.request_digest,
-                expected_public
-            );
             return Err(PairError::new_pub(
                 "OnlineAuthorizationMismatch",
                 "授权内容不属于本机这份申请。",
@@ -6546,6 +6557,41 @@ mod crypto_tests {
             })))
         });
         (port, raw_code, handle)
+    }
+
+    #[test]
+    fn mobile_config_uses_the_tls_verified_authorization() {
+        let timestamp = now();
+        let management = keypair();
+        let (port, raw_code, server) =
+            start_join_server("InvitationReady", None, &management, timestamp, 2);
+        let _bits = keys::test_bits(2048);
+        let timeout = std::time::Duration::from_secs(5);
+        let code = parse_code(&raw_code, true, timestamp).unwrap();
+        let (_, descriptor) = read_invitation(&raw_code, true, timeout, timestamp).unwrap();
+        let (enrollment, generated) =
+            join::prepare_application(&raw_code, &code, &descriptor, "测试手机", timestamp).unwrap();
+        let (_, verified) = join::authorize_application(
+            &code, &descriptor, &enrollment, &generated.recipient_private, timeout,
+        ).unwrap();
+        let response = &verified["ClientResponse"];
+        let mobile = crate::ipc::mobile::mobile_config(
+            response, &enrollment, &generated.tunnel_private_b64, "1.1.1.1".parse().unwrap(),
+        ).unwrap();
+        assert!(mobile.contains("Address = 10.66.0.2/32\r\nDNS = 1.1.1.1\r\nMTU = 1280\r\n"));
+        assert!(mobile.contains("AllowedIPs = 0.0.0.0/0, ::/0\r\n"));
+        assert!(mobile.contains("Endpoint = 203.0.113.10:51820\r\nPersistentKeepalive = 25\r\n"));
+        assert!(mobile.contains(&generated.tunnel_private_b64));
+        let desktop = tunnel::render(response, &generated.tunnel_private_b64, &enrollment.client_request).unwrap();
+        assert!(line::parse_client_conf(&desktop).is_ok());
+        assert!(!desktop.contains("DNS =") && !desktop.contains("::/0"));
+        let mut wrong_request = response.clone();
+        wrong_request["DeviceId"] = json!("foreign");
+        assert!(crate::ipc::mobile::mobile_config(
+            &wrong_request, &enrollment, &generated.tunnel_private_b64, "1.1.1.1".parse().unwrap(),
+        ).is_err());
+        drop(std::net::TcpStream::connect(("127.0.0.1", port)).unwrap());
+        server.join().unwrap();
     }
 
     #[test]

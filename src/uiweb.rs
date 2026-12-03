@@ -295,7 +295,7 @@ pub(crate) const UI_REPLY_KEYS: &[&str] = &[
     "RunningPrograms", "ScanOk", "ScanError", "UnreadableCount",
     // 自助部署只剩「读指纹」一步（`serverSetup` 随旧向导的完成页一起退役：
     // 现在点「开始部署」落的是部署任务，结论走 `deployment`）。
-    "serverProbe", "serverDevices", "serverRevoke", "serverDeviceForget",
+    "serverProbe", "serverDevices", "serverRevoke", "serverDeviceForget", "serverMobile",
     // 卸载服务器通道服务（r66）：预览与执行的回包。漏了它们，页面只会停在
     // 「正在准备卸载…」——又是同一类接缝，所以这次连键带接缝用例一起加。
     "serverUninstallPreview", "serverUninstall",
@@ -1885,9 +1885,12 @@ impl WebUi {
             //
             // 它同时是「核对服务器身份」那个按钮的落点（`item.Blocked` 时出现）——
             // 那个场景下用户要的正是「这台服务器现在是什么状态」，同一个页面能回答。
-            "lineServer" => {
-                let id = msg.get("Id").and_then(Value::as_str).unwrap_or("").to_string();
-                self.form = Some(FormState::devices(&id));
+            "lineServer" | "lineMobile" => {
+                self.form = Some(if kind == "lineMobile" {
+                    FormState::devices_for_mobile(&id)
+                } else {
+                    FormState::devices(&id)
+                });
                 steps.push(Step::Long(json_cmd("server-devices", &[("Id", json!(id))])));
                 self.bump();
             }
@@ -3402,7 +3405,9 @@ impl WebUi {
         }
         // 设备页：正常回包带 `serverDevices`；异常结束（宿主命令崩了）只有 `ok:false`，
         // 那种情况也必须落回页面——否则用户永远停在「正在读取…」。
-        let device_command_error = state.get("serverDeviceRename").is_some()
+        let mobile_command = matches!(finished_cmd.as_str(),
+            "server-mobile-add" | "server-mobile-resume" | "server-mobile-cancel");
+        let device_command_error = mobile_command || state.get("serverDeviceRename").is_some()
             || state.get("serverUninstallPreview").is_some()
             || state.get("serverUninstall").is_some()
             // 撤销失败也保留设备列表：`absorb_revoke` 会把原因贴在页面上。
@@ -3411,6 +3416,11 @@ impl WebUi {
             || state.get("serverDeviceForget").is_some();
         if let Some(form) = self.form.as_mut() {
             if form.view == View::Devices {
+                if mobile_command && state.pointer("/serverMobile/serverId")
+                    .is_none_or(|id| form.devices.pointer("/server/id") == Some(id))
+                {
+                    form.absorb_mobile(state);
+                }
                 if state.get("serverDeviceRename").is_some() {
                     form.absorb_device_rename(state);
                 }
@@ -5110,6 +5120,9 @@ pub(crate) fn command_label(cmd: &str) -> &'static str {
         "invite-preflight" => "检查接收服务",
         "server-probe" => "检查服务器",
         "server-devices" => "读取设备列表",
+        "server-mobile-add" => "添加手机",
+        "server-mobile-resume" => "继续手机接入",
+        "server-mobile-cancel" => "作废手机邀请",
         "server-device-rename" => "重命名设备",
         "server-device-forget" => "移除设备",
         "server-revoke" => "撤销设备",
@@ -9447,6 +9460,54 @@ mod tests {
         assert!(ui.toast.contains("已经不在了"), "{}", ui.toast);
     }
 
+    #[test]
+    fn adding_a_phone_from_the_line_card_opens_its_enrollment_fields() {
+        let mut ui = WebUi::new();
+        let steps = ui.route(r#"{"Type":"lineMobile","Id":"hk","Sequence":1}"#, &fetch);
+        let [Step::Long(command)] = steps.as_slice() else {
+            panic!("expected one device lookup, got {steps:?}");
+        };
+        assert_eq!(serde_json::from_str::<Value>(command).unwrap(),
+            json!({"cmd":"server-devices","Id":"hk"}));
+
+        ui.finish_op(&json!({"ok":true,"serverDevices":{
+            "server":{"id":"server-hk"},"tunnel":{"up":true},"devices":[],
+            "mobile":{"state":"ready"}
+        }}));
+        let page = ui.snapshot(&fetch).to_string();
+        assert!(page.contains("手机名称") && page.contains("生成二维码"));
+    }
+
+    #[test]
+    fn mobile_result_reaches_the_host_and_only_device_metadata_reaches_the_snapshot() {
+        let mut ui = WebUi::new();
+        let mut form = FormState::devices("hk");
+        form.absorb_devices(&json!({"ok":true,"serverDevices":{
+            "server":{"id":"s1"},"tunnel":{"up":true},"devices":[],
+            "mobile":{"state":"pending","name":"手机"}
+        }}));
+        ui.form = Some(form);
+        let mut state = json!({"ok":true,"op":{"cmd":"server-mobile-resume","phase":"finished"}});
+        merge_ui_command_reply(&mut state, &json!({"ok":true,"serverMobile":{
+            "serverId":"s1","qrId":"native-one-shot", "pending":{"state":"ready"},
+            "message":"手机已授权","device":{"mobile":true,"name":"我的手机",
+                "publicKey":"phone-key","address":"10.66.0.4","handshake":0}
+        }}));
+        assert_eq!(state["serverMobile"]["qrId"], "native-one-shot");
+        ui.finish_op(&state);
+        let snapshot = ui.snapshot(&fetch).to_string();
+        assert!(snapshot.contains("我的手机") && snapshot.contains("等待首次握手"));
+        assert!(!snapshot.contains("native-one-shot"));
+        let mut failure = json!({"ok":true,"op":{"cmd":"server-mobile-add","phase":"failed"}});
+        merge_ui_command_reply(&mut failure, &json!({"ok":false,"serverMobile":{
+            "serverId":"s1","error":"服务器未返回授权","pending":{"state":"pending","name":"另一个手机"}
+        }}));
+        ui.finish_op(&failure);
+        let snapshot = ui.snapshot(&fetch).to_string();
+        assert!(snapshot.contains("我的手机") && snapshot.contains("继续接入"));
+        assert!(snapshot.contains("服务器未返回授权"));
+    }
+
     /// 卸载预览/执行与设备改名失败：这三条都走长命令收尾，页面靠这三个键区分
     /// 「这条命令失败了」与「整页读不出来」。白名单漏一个，页面就永远等不到回包。
     #[test]
@@ -10977,7 +11038,7 @@ mod tests {
     /// 新增吸收函数必须登记进来——下面第一条断言就是不许新代码绕开这份扫描。
     /// `reply_message`（`uiweb_form.rs`）故意不在册：它只读 `message`/`detail`/`error`
     /// 这三个**失败文案**，不是命令载荷，读不到也只是换一句兜底话，不会让页面卡住。
-    const MERGED_STATE_READERS: [&str; 21] = [
+    const MERGED_STATE_READERS: [&str; 22] = [
         "finish_op",
         "absorb_invite",
         "absorb_pair_verify",
@@ -10986,6 +11047,7 @@ mod tests {
         "absorb_pair_offline",
         "absorb_probe",
         "absorb_devices",
+        "absorb_mobile",
         "absorb_revoke",
         // 删除已撤销设备的名称记录（r68）。
         "absorb_device_forget",

@@ -450,7 +450,7 @@ def open_authorization(jwe, private_path, management_jwk):
     assert len(iv) == 16, "IV 不是 16 字节"
     assert len(tag) == 32, "标签不是 32 字节"
 
-    aad = ("%s.%s" % (parts[0], parts[1])).encode("ascii")
+    aad = parts[0].encode("ascii")
     expected = hmac.new(mac_key, aad + iv + ciphertext + (len(aad) * 8).to_bytes(8, "big"),
                         hashlib.sha512).digest()[:32]
     assert hmac.compare_digest(tag, expected), "认证标签不符：AAD/IV/CT/AL 有一处不一样"

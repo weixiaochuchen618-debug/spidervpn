@@ -89,7 +89,7 @@ pub struct Enrollment {
 }
 
 impl Enrollment {
-    fn to_json(&self) -> Value {
+    pub(crate) fn to_json(&self) -> Value {
         let mut value = json!({
             "SchemaVersion": 1,
             "Kind": "TradeChannel.Enrollment",
@@ -111,7 +111,7 @@ impl Enrollment {
         value
     }
 
-    fn from_json(value: &Value) -> Result<Self, PairError> {
+    pub(crate) fn from_json(value: &Value) -> Result<Self, PairError> {
         let text = |key: &str| -> Result<String, PairError> {
             value
                 .get(key)

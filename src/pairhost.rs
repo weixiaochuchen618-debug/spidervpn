@@ -542,6 +542,18 @@ pub fn create<'a>(
 ) -> Result<Issued, Fault> {
     let auth = auth.into();
     push(target, auth, expected)?;
+    create_preinstalled(target, auth, expected, lifetime, device, identity, now_unix)
+}
+
+pub(crate) fn create_preinstalled<'a>(
+    target: &ssh::Target,
+    auth: impl Into<ssh::Auth<'a>>,
+    expected: Option<&str>,
+    lifetime: i64,
+    device: &str,
+    identity: &Identity,
+    now_unix: i64,
+) -> Result<Issued, Fault> {
     let value = call(
         target,
         auth,
@@ -553,6 +565,58 @@ pub fn create<'a>(
         ],
     )?;
     parse_issued(&value, identity, now_unix)
+}
+
+/// Mobile QR is available where the device page can also revoke the resulting peer.
+pub(crate) fn check_mobile_authority(
+    target: &ssh::Target,
+    auth: ssh::Auth<'_>,
+    expected: &str,
+    interface: &str,
+    identity: &Identity,
+) -> Result<Option<std::net::Ipv4Addr>, Fault> {
+    const VERIFY: &str = r#"import hashlib, ipaddress, json, ssl, subprocess, sys
+from pathlib import Path
+root, interface, endpoint, node, key, fingerprint, tls = sys.argv[1:]
+with (Path(root) / "server.json").open(encoding="utf-8") as source:
+    saved = json.load(source)
+if any(saved.get(k) != v for k, v in (
+    ("Interface", interface), ("Endpoint", endpoint), ("NodeId", node),
+    ("ServerPublicKey", key), ("ManagementFingerprint", fingerprint),
+)):
+    sys.exit(46)
+live = subprocess.run(["wg", "show", interface, "public-key"], capture_output=True, text=True)
+if live.returncode or live.stdout.strip() != key:
+    sys.exit(46)
+cert = (Path(root) / "tls.crt").read_text(encoding="ascii")
+if hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert)).hexdigest() != tls:
+    sys.exit(46)
+address = saved.get("ServerAddress")
+if address:
+    print(ipaddress.IPv4Interface(address).ip)
+"#;
+    let entry = desktop::ENTRY;
+    let mut command = format!(
+        "if [ -e '{entry}' ] || [ -L '{entry}' ]; then exit 45; fi; \
+         test -f '{REMOTE_SCRIPT}' && systemctl is-active --quiet '{SERVICE}' || exit 44; \
+         python3 -I -c {}",
+        quote(VERIFY)
+    );
+    for arg in [
+        REMOTE_DIR, interface, &identity.endpoint, &identity.node_id, &identity.server_public_key,
+        &identity.management_fingerprint, &identity.tls_sha256,
+    ] {
+        command.push(' ');
+        command.push_str(&quote(arg));
+    }
+    let output = run(target, auth, Some(expected), &command)?;
+    match output.code {
+        0 if !output.truncated => Ok(output.stdout.trim().parse().ok()),
+        44 => Err(Fault::new(crate::exit::ENVIRONMENT, "服务器上的邀请接收服务未运行，请先在「邀请其他电脑」中开启接收服务。")),
+        45 => Err(Fault::new(crate::exit::CONFLICT, "此服务器使用 Rust 配对服务，手机接入需等设备撤销接入同一管理路径。")),
+        46 => Err(Fault::new(crate::exit::CONFLICT, "邀请服务的身份或 WireGuard 接口与这条线路不一致，请先核对服务器。")),
+        _ => Err(Fault::new(crate::exit::ENVIRONMENT, "无法核对手机接入所需的服务器身份。")),
+    }
 }
 
 fn parse_issued(value: &Value, identity: &Identity, now_unix: i64) -> Result<Issued, Fault> {
@@ -603,6 +667,15 @@ pub fn status<'a>(
     if let Some(value) = desktop::call(target, auth, expected, "desktop-status", &[invite_id])? {
         return Ok(value);
     }
+    status_preinstalled(target, auth, expected, invite_id)
+}
+
+pub(crate) fn status_preinstalled<'a>(
+    target: &ssh::Target,
+    auth: impl Into<ssh::Auth<'a>>,
+    expected: Option<&str>,
+    invite_id: &str,
+) -> Result<Value, Fault> {
     call(target, auth, expected, "status", &[("--id", invite_id.to_string())])
 }
 
@@ -617,6 +690,15 @@ pub fn cancel<'a>(
     if let Some(value) = desktop::call(target, auth, expected, "desktop-cancel", &[invite_id])? {
         return Ok(value);
     }
+    cancel_preinstalled(target, auth, expected, invite_id)
+}
+
+pub(crate) fn cancel_preinstalled<'a>(
+    target: &ssh::Target,
+    auth: impl Into<ssh::Auth<'a>>,
+    expected: Option<&str>,
+    invite_id: &str,
+) -> Result<Value, Fault> {
     call(target, auth, expected, "cancel", &[("--id", invite_id.to_string())])
 }
 

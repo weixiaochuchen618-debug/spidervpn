@@ -254,6 +254,9 @@ pub struct FormState {
     pub deploy_pause_pending: bool,
     /// 「服务器与设备」的回包（`serverDevices`）；`Null` = 还在读。
     pub devices: Value,
+    mobile_form: bool,
+    mobile_name: String,
+    mobile_dns: String,
     /// 待确认撤销的设备公钥。非空时页面显示确认层——撤销是不可逆的写操作，
     /// 与「删除线路」同一条规矩：点一下就执行是回归。
     pub pending_revoke: Option<String>,
@@ -423,8 +426,16 @@ impl FormState {
         Self {
             view: View::Devices,
             line_id: line_id.to_string(),
+            mobile_dns: crate::ipc::mobile::DEFAULT_DNS.into(),
             generation: 1,
             ..Self::blank()
+        }
+    }
+
+    pub fn devices_for_mobile(line_id: &str) -> Self {
+        Self {
+            mobile_form: true,
+            ..Self::devices(line_id)
         }
     }
 
@@ -740,6 +751,9 @@ impl FormState {
             deploy_cancel_pending: false,
             deploy_pause_pending: false,
             devices: Value::Null,
+            mobile_form: false,
+            mobile_name: String::new(),
+            mobile_dns: String::new(),
             pending_revoke: None,
             pending_forget: None,
             agents_lane: 0,
@@ -1741,11 +1755,43 @@ impl FormState {
         })
     }
 
-    /// 「服务器与设备」：只读。服务器信息 + 隧道状态 + 每台设备。
-    ///
-    /// 这一页回答的是「这台服务器上现在接了哪些电脑」——旧版的对应页有
-    /// 邀请/改名/撤销/卸载，那些都要写操作；这一版先把**只读**这部分做实，
-    /// 因为它是用户最先想确认的事，也是排障时唯一必须的信息。
+    fn render_mobile(&self, body: &mut Vec<Value>, tunnel_up: bool) {
+        let mobile = &self.devices["mobile"];
+        match mobile["state"].as_str() {
+            Some("pending") => {
+                let name = mobile["name"].as_str().unwrap_or("手机");
+                body.push(muted(&format!("「{name}」的接入尚未完成。")));
+                body.push(row(vec![
+                    button("mobile-resume", "MobileResume", "继续接入", "primary", false),
+                    button("mobile-cancel", "MobileCancel", "作废邀请", "ghost", false),
+                ]));
+            }
+            Some("unknown") => {
+                body.push(text_tone("手机邀请的签发结果未知。请等邀请过期后刷新设备列表。", "warn"));
+            }
+            Some("ready") if tunnel_up && self.mobile_form => {
+                body.push(input("mobile-name", "MobileName", "手机名称", &self.mobile_name, 64));
+                body.push(input("mobile-dns", "MobileDns", "IPv4 DNS", &self.mobile_dns, 15));
+                body.push(muted("使用手机上的 WireGuard 扫码。二维码显示两分钟，关闭后可从设备列表撤销该手机。"));
+                body.push(row(vec![
+                    button("mobile-add", "MobileAdd", "生成二维码", "primary", false),
+                    button("mobile-close", "MobileClose", "取消", "ghost", false),
+                ]));
+            }
+            Some("ready") if tunnel_up => {
+                body.push(row(vec![button("mobile-open", "MobileOpen", "添加手机", "primary", false)]));
+            }
+            Some("unavailable") => {
+                if let Some(reason) = mobile["reason"].as_str() {
+                    body.push(muted(reason));
+                }
+            }
+            _ => return,
+        }
+        body.push(json!({"Kind":"rule"}));
+    }
+
+    /// 「服务器与设备」：服务器信息、隧道状态、设备操作。
     fn render_devices(&self) -> Value {
         let mut body: Vec<Value> = Vec::new();
         if self.devices.is_null() {
@@ -1823,6 +1869,9 @@ impl FormState {
             }
 
             body.push(json!({"Kind":"rule"}));
+            if self.pending_revoke.is_none() {
+                self.render_mobile(&mut body, tunnel_up);
+            }
             let devices = self
                 .devices
                 .get("devices")
@@ -1873,14 +1922,16 @@ impl FormState {
                 let name = device.get("name").and_then(Value::as_str).unwrap_or("");
                 let key = device.get("shortKey").and_then(Value::as_str).unwrap_or("");
                 let mine = device.get("thisDevice").and_then(Value::as_bool).unwrap_or(false);
+                let phone = device.get("mobile").and_then(Value::as_bool).unwrap_or(false);
                 let handshake = device.get("handshake").and_then(Value::as_i64).unwrap_or(0);
                 let rx = device.get("rxBytes").and_then(Value::as_u64).unwrap_or(0);
                 let tx = device.get("txBytes").and_then(Value::as_u64).unwrap_or(0);
                 let endpoint = device.get("endpoint").and_then(Value::as_str).unwrap_or("");
+                let kind = if phone { "手机" } else { "设备" };
                 let title = if name.is_empty() {
-                    format!("设备 {address}")
+                    format!("{kind} {address}")
                 } else {
-                    format!("设备 {name}（{address}）")
+                    format!("{kind} {name}（{address}）")
                 };
                 body.push(muted(&format!(
                     "{title}{}",
@@ -1893,7 +1944,7 @@ impl FormState {
                 };
                 body.push(muted(&format!(
                     "  {key}… · {} · 收 {} / 发 {}{seen}",
-                    ago_text(handshake),
+                    if phone && handshake == 0 { "等待首次握手".into() } else { ago_text(handshake) },
                     bytes_text(rx),
                     bytes_text(tx)
                 )));
@@ -4707,6 +4758,47 @@ impl FormState {
                     &[("Id", json!(self.line_id))],
                 )));
             }
+            ("change", View::Devices) if self.mobile_form && id == "mobile-name" => {
+                self.mobile_name = value.to_string();
+            }
+            ("change", View::Devices) if self.mobile_form && id == "mobile-dns" => {
+                self.mobile_dns = value.to_string();
+            }
+            ("click", View::Devices) if matches!(id, "mobile-open" | "mobile-close") => {
+                self.mobile_form = id == "mobile-open";
+                self.notice.clear();
+                self.restructure();
+            }
+            ("click", View::Devices) if matches!(id, "mobile-add" | "mobile-resume" | "mobile-cancel") => {
+                let server_id = self.devices.pointer("/server/id").and_then(Value::as_str).unwrap_or("");
+                let state = self.devices.pointer("/mobile/state").and_then(Value::as_str);
+                let command = match id {
+                    "mobile-add" if self.mobile_form && state == Some("ready") => "server-mobile-add",
+                    "mobile-resume" if state == Some("pending") => "server-mobile-resume",
+                    "mobile-cancel" if state == Some("pending") => "server-mobile-cancel",
+                    _ => return steps,
+                };
+                if server_id.is_empty() {
+                    return steps;
+                }
+                if command == "server-mobile-add" {
+                    if let Err(error) = crate::pairing::validate_device_name(self.mobile_name.trim()) {
+                        self.notice = error.message;
+                        self.notice_tone = "warn";
+                        self.restructure();
+                        return steps;
+                    }
+                }
+                steps.push(Step::Long(cmd(command, &[
+                    ("Id", json!(self.line_id)),
+                    ("ServerId", json!(server_id)),
+                    ("Name", json!(self.mobile_name)),
+                    ("Dns", json!(self.mobile_dns)),
+                ])));
+                self.notice = if id == "mobile-cancel" { "正在核对并作废邀请…" } else { "正在核对服务器和手机授权…" }.into();
+                self.notice_tone = "muted";
+                self.restructure();
+            }
             // 「移除」：先进入确认层。索引来自按钮 id，公钥从当前列表取——
             // 页面回传的值不参与判断（改一个数字就能删错设备）。
             ("click", View::Devices)
@@ -4741,12 +4833,13 @@ impl FormState {
             }
             ("click", View::Devices) if id == "revoke-confirm" => {
                 if let Some(key) = self.pending_revoke.take() {
+                    let server_id = self.devices.pointer("/server/id").cloned().unwrap_or(Value::Null);
                     self.notice = "正在移除…".into();
                     self.notice_tone = "muted";
                     self.restructure();
                     steps.push(Step::Long(cmd(
                         "server-revoke",
-                        &[("Id", json!(self.line_id)), ("PublicKey", json!(key))],
+                        &[("Id", json!(self.line_id)), ("ServerId", server_id), ("PublicKey", json!(key))],
                     )));
                 }
             }
@@ -5165,6 +5258,30 @@ impl FormState {
         Absorbed::Keep
     }
 
+    pub fn absorb_mobile(&mut self, reply: &Value) {
+        let mobile = &reply["serverMobile"];
+        if let Some(pending) = mobile.get("pending") {
+            self.devices["mobile"] = pending.clone();
+        }
+        if let Some(device) = mobile.get("device") {
+            if let Some(devices) = self.devices["devices"].as_array_mut() {
+                devices.retain(|item| item.get("publicKey") != device.get("publicKey"));
+                devices.push(device.clone());
+            }
+        }
+        let ok = reply["ok"].as_bool() == Some(true);
+        self.notice = mobile[if ok { "message" } else { "error" }]
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| reply_message(reply, "手机接入状态未知，请刷新设备列表。"));
+        self.notice_tone = if ok { "muted" } else { "warn" };
+        if ok || mobile.pointer("/pending/state").and_then(Value::as_str).is_some_and(|state| state != "ready") {
+            self.mobile_form = false;
+            self.mobile_name.clear();
+        }
+        self.restructure();
+    }
+
     /// 设备改名失败：保留输入框与草稿，只把原因贴在页面上。
     pub fn absorb_device_rename(&mut self, reply: &Value) -> Absorbed {
         let message = reply
@@ -5315,6 +5432,9 @@ impl FormState {
             } else {
                 let key = detail.get("publicKey").and_then(Value::as_str).unwrap_or("");
                 let peers = detail.get("peers").and_then(Value::as_u64).unwrap_or(0);
+                if let Some(mobile) = detail.get("mobile").filter(|value| value.is_object()) {
+                    self.devices["mobile"] = mobile.clone();
+                }
                 // 撤销只摘 peer，服务器上的名字记录还在：把它移到孤儿区块，
                 // 用户才能顺手清理。名字服务不可用时不做这一步。
                 let names_available = self
@@ -9815,6 +9935,37 @@ mod tests {
             form.render().to_string().contains("还有 1 条线路"),
             "后端原话要上屏"
         );
+    }
+
+    #[test]
+    fn mobile_form_uses_selected_server_and_keeps_devices_visible_on_retry() {
+        let mut form = devices_page(true);
+        form.devices["server"]["id"] = json!("selected");
+        form.devices["mobile"] = json!({"state":"ready"});
+        assert!(form.render().to_string().contains("添加手机"));
+        form.event(&json!({"Event":"click","Id":"mobile-open"}));
+        form.event(&json!({"Event":"change","Id":"mobile-name","Value":"我的手机"}));
+        form.event(&json!({"Event":"change","Id":"mobile-dns","Value":"9.9.9.9"}));
+        let steps = form.event(&json!({"Event":"click","Id":"mobile-add", "ServerId":"foreign"}));
+        let [Step::Long(command)] = steps.as_slice() else { panic!("should submit mobile setup") };
+        let request: Value = serde_json::from_str(command).unwrap();
+        assert_eq!(request, json!({"cmd":"server-mobile-add","Id":"L1","ServerId":"selected",
+            "Name":"我的手机","Dns":"9.9.9.9"}));
+
+        form.absorb_mobile(&json!({"ok":false,"serverMobile":{"error":"读授权超时",
+            "pending":{"state":"pending","name":"我的手机"}}}));
+        let panel = form.render().to_string();
+        assert!(panel.contains("继续接入") && panel.contains("作废邀请") && panel.contains("读授权超时"));
+        assert!(panel.contains("已登记的设备"));
+        let steps = form.event(&json!({"Event":"click","Id":"mobile-resume"}));
+        assert!(matches!(steps.as_slice(), [Step::Long(cmd)] if cmd.contains("server-mobile-resume")));
+
+        form.absorb_mobile(&json!({"ok":true,"serverMobile":{"pending":{"state":"ready"},
+            "qrId":"not-in-snapshot","device":{"mobile":true,"name":"我的手机",
+            "publicKey":"mobile-public","address":"10.66.0.8","handshake":0}}}));
+        let panel = form.render().to_string();
+        assert!(panel.contains("手机 我的手机") && panel.contains("等待首次握手"));
+        assert!(!panel.contains("not-in-snapshot") && !panel.contains("继续接入"));
     }
 
     fn devices_page(names_available: bool) -> FormState {

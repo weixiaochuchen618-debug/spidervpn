@@ -1,6 +1,6 @@
 [package]
 name = "spidervpn"
-version = "0.1.9"
+version = "0.2.0"
 edition = "2021"
 default-run = "spidervpn"
 description = "SpiderVPN — Windows 桌面 VPN 客户端：自建服务器部署、线路管理、交易程序直连阻断。"
@@ -23,6 +23,7 @@ base64 = "0.23.1"
 cbc = "0.1.2"
 hmac = "0.12.1"
 interprocess = "2.4.7"
+qrcodegen = "1.8"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 # SSH 客户端（部署到自己的服务器）。默认 feature 是 `aws-lc-rs`——和 rustls 同一个坑：
 # 本机 mingw 下它连下载都过不去，所以**必须**关默认、显式用 `ring`。
@@ -54,6 +55,7 @@ tray-icon = "0.26"
 winreg = "0.56.0"
 wry = "0.57.1"
 x509-parser = "0.18.1"
+zeroize = "1.9"
 
 # 集成测试要自己铺临时代理键（端到端连接必须有一个可读的代理键），
 # 只能走 winreg：`reg.exe` 在受限环境里会被拦。与被测程序用的是同一个 crate/版本。
@@ -122,7 +124,10 @@ windows-sys = { version = "=0.61.2", default-features = false, features = [
   "Win32_System_Com",
   # 复制邀请码：OpenClipboard/EmptyClipboard/SetClipboardData（A1 界面接线）
   "Win32_System_DataExchange",
+  "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_WindowsAndMessaging",
+  "Win32_Graphics_Gdi",
+  "Win32_System_LibraryLoader",
   # 上面那条要配 GlobalAlloc/Lock 才搬得动一段 UTF-16
   "Win32_System_Memory",
 ] }
