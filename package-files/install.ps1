@@ -5,7 +5,9 @@ param(
     [string]$TargetDir = 'C:\SpiderVPN',
     [switch]$Elevate,
     [switch]$NoDesktop,
-    [switch]$NoStartMenu
+    [switch]$NoStartMenu,
+    # 安装程序已经问过用户「是否自动关闭并继续」，这里不再重复弹窗。
+    [switch]$AutoClose
 )
 $ErrorActionPreference = 'Stop'
 
@@ -32,6 +34,7 @@ if (-not $isAdmin) {
     $command = "& $(Quote-Literal $PSCommandPath) -SourceDir $(Quote-Literal $SourceDir) -TargetDir $(Quote-Literal $TargetDir)"
     if ($NoDesktop) { $command += ' -NoDesktop' }
     if ($NoStartMenu) { $command += ' -NoStartMenu' }
+    if ($AutoClose) { $command += ' -AutoClose' }
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
     try {
         $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
@@ -124,6 +127,14 @@ while ($true) {
         Bad '连接引擎 sing-box 仍在运行，无法覆盖安装。请在任务管理器结束它后重试。'
     }
     $names = (($runningClient | ForEach-Object { $_.ProcessName }) | Sort-Object -Unique) -join '、'
+    if ($AutoClose) {
+        # 安装程序已经征得同意：直接关，不再弹第二个窗。
+        Write-Host '  正在关闭 Spider VPN…' -ForegroundColor Yellow
+        if (-not (Stop-Client)) {
+            Bad '无法结束 Spider VPN 进程。请在任务管理器手动结束后重新运行安装程序。'
+        }
+        continue
+    }
     $choice = Ask-ClosingChoice $names
     if ($choice -eq [System.Windows.Forms.DialogResult]::Yes) {
         Write-Host '  正在关闭 Spider VPN…' -ForegroundColor Yellow
