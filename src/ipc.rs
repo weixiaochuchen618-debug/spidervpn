@@ -5331,7 +5331,20 @@ fn provider_remove_json(ctx: &Ctx, raw: &str) -> String {
 /// 节点端口诊断（`--diagnose` 的管道形态）。**只读、只探 TCP**，与命令行共用 `diagnose` 模块：
 /// 同一套目标推导、同一句结论，界面上看到的就是命令行看到的。
 fn diagnose_json(ctx: &Ctx) -> String {
-    serde_json::json!({ "ok": true, "diagnose": diagnose_payload(ctx) }).to_string()
+    let payload = diagnose_payload(ctx);
+    // 顶层 `ok` 必须跟随载荷：恒写 `true` 会让失败被页面当成「跑成了」，
+    // 诊断页于是只显示「还没有诊断结果」，错误原因永远上不了屏。
+    let ok = payload.get("ok").and_then(serde_json::Value::as_bool) == Some(true);
+    let mut out = serde_json::json!({ "ok": ok, "diagnose": payload.clone() });
+    if !ok {
+        // 失败原因同时提到顶层：通用失败提示与操作记录才有真话可说。
+        if let Some(error) = payload.get("error").and_then(serde_json::Value::as_str) {
+            if let Some(obj) = out.as_object_mut() {
+                obj.insert("error".to_string(), serde_json::json!(error));
+            }
+        }
+    }
+    out.to_string()
 }
 
 /// 诊断载荷：成功 `{ok:true,line,transport,lines,items,verdict,reachable}`，失败 `{ok:false,error}`。
@@ -7603,38 +7616,60 @@ fn acknowledge_running_of(line: &str) -> bool {
 
 /// 显式交易保护动作。长命令：可能一次 UAC + 一次 WFP 事务 + 一次证据写入。
 fn guard_action_json(ctx: &Ctx, action: GuardAction, line: &str) -> String {
-    let Some(cfg) = live_cfg(ctx) else {
-        return refuse("找不到配置文件（config.json），无法确定交易保护名单");
-    };
     // 闸门在 `guard` 模块里（CLI 与界面共用同一份判据），这里只负责把用户的确认带过去。
     let acknowledge_running = acknowledge_running_of(line);
-    let result = match action {
-        GuardAction::Verify => crate::guard::verify_status(&cfg, &ctx.root, ctx.legacy_running),
-        GuardAction::Install => {
-            crate::guard::install_explicit(&cfg, &ctx.root, ctx.legacy_running, acknowledge_running)
-        }
-        GuardAction::Sync => {
-            if busy(ctx) {
-                Err("请先断开再同步交易保护".into())
-            } else {
-                crate::guard::sync_explicit(&cfg, &ctx.root, ctx.legacy_running, acknowledge_running)
+    let cfg = live_cfg(ctx);
+    // 没有配置也走统一回包：早退 `refuse()` 会让这条失败**不带** `guard` / `guardRemove`，
+    // 维护页就收不到解除结果，只能靠通用失败提示兜底。
+    let result = match cfg.as_ref() {
+        None => Err("找不到配置文件（config.json），无法确定交易保护名单".to_string()),
+        Some(cfg) => match action {
+            GuardAction::Verify => {
+                crate::guard::verify_status(&cfg, &ctx.root, ctx.legacy_running)
             }
-        }
-        GuardAction::Remove => {
-            if busy(ctx) {
-                Err("请先断开再解除交易保护".into())
-            } else {
-                crate::guard::remove_status(&cfg, &ctx.root, ctx.legacy_running)
+            GuardAction::Install => crate::guard::install_explicit(
+                &cfg,
+                &ctx.root,
+                ctx.legacy_running,
+                acknowledge_running,
+            ),
+            GuardAction::Sync => {
+                if busy(ctx) {
+                    Err("请先断开再同步交易保护".into())
+                } else {
+                    crate::guard::sync_explicit(
+                        &cfg,
+                        &ctx.root,
+                        ctx.legacy_running,
+                        acknowledge_running,
+                    )
+                }
             }
-        }
+            GuardAction::Remove => {
+                if busy(ctx) {
+                    Err("请先断开再解除交易保护".into())
+                } else {
+                    crate::guard::remove_status(&cfg, &ctx.root, ctx.legacy_running)
+                }
+            }
+        },
     };
-    let mut reply = guard_reply_payload(result, ctx, action.as_str());
+    // 回包键按**界面命令名**判定。`action.as_str()` 是提权子进程协议词汇
+    // （`remove` / `sync` / …，见 `guard::elevate`），拿它去比 `"guard-remove"`
+    // 永远不相等——`guardRemove` 因此从来没有被写出来，维护页永远收不到解除结果。
+    let ui_command = match action {
+        GuardAction::Verify => "guard-verify",
+        GuardAction::Install => "guard-install",
+        GuardAction::Sync => "guard-sync",
+        GuardAction::Remove => "guard-remove",
+    };
+    let mut reply = guard_reply_payload(result, ctx, ui_command);
     if action == GuardAction::Sync {
         let ok = reply["ok"] == true;
         reply["guardSyncPending"] = serde_json::json!(!ok);
         if ok {
             reply["splitMessage"] = serde_json::json!("交易保护已同步");
-            reply["processes"] = split_payload(Some(&cfg), &ctx.root)["processes"].take();
+            reply["processes"] = split_payload(cfg.as_ref(), &ctx.root)["processes"].take();
         }
     }
     reply.to_string()
@@ -13053,6 +13088,50 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn guard_remove_reply_carries_guardRemove_on_success_and_failure() {
+        let root = tmp_root("guard-remove-reply");
+        let ctx = ctx_with(None, &root);
+        let status = crate::guard::status(None, &root, false);
+
+        // 成功形状：`guardRemove.ok` 为真，且带着完整投影（页面据此读 Reason / LegacyGuardPresent）。
+        let ok_reply = guard_reply_payload(Ok(status.clone()), &ctx, "guard-remove");
+        assert_eq!(ok_reply["ok"], true, "{ok_reply}");
+        assert_eq!(ok_reply["guardRemove"]["ok"], true, "{ok_reply}");
+        assert!(
+            ok_reply["guardRemove"]["guard"]["GuardEvidence"].is_object(),
+            "解除回包必须带完整证据投影：{ok_reply}"
+        );
+
+        // 失败形状：同样要带 `guardRemove`，否则维护页收不到原因。
+        let err_reply = guard_reply_payload(Err("规则可能仍在".to_string()), &ctx, "guard-remove");
+        assert_eq!(err_reply["ok"], false, "{err_reply}");
+        assert_eq!(err_reply["guardRemove"]["ok"], false, "{err_reply}");
+        assert_eq!(err_reply["guardRemove"]["message"], "规则可能仍在", "{err_reply}");
+
+        // 其他命令不带这个键：防止普通 status 的 `guard` 被误当成一次解除结果。
+        let other = guard_reply_payload(Ok(status), &ctx, "guard-status");
+        assert!(other.get("guardRemove").is_none(), "{other}");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 没有配置时也不能早退成「什么键都不带」的回包：解除失败必须带 `guardRemove`。
+    #[test]
+    fn guard_remove_without_config_still_carries_guardRemove() {
+        let root = tmp_root("guard-remove-nocfg");
+        let ctx = ctx_with(None, &root);
+        let reply = call(r#"{"cmd":"guard-remove"}"#, &ctx);
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(
+            reply["error"].as_str().unwrap_or_default().contains("config.json"),
+            "{reply}"
+        );
+        assert_eq!(reply["guardRemove"]["ok"], false, "{reply}");
+        assert!(reply["guardRemove"]["guard"].is_object(), "{reply}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// P0-13 的**安全默认值**：`acknowledgeRunning` 只认明确的 `true`。
     ///
     /// 这条读法错了不会报错，只会让「提示」失效：默认 true = 白名单程序在跑也直接弹 UAC；
@@ -16221,11 +16300,17 @@ mod tests {
     fn diagnose_without_a_line_refuses_inside_the_payload() {
         let root = tmp_root("diag-none");
         let v = call(r#"{"cmd":"diagnose"}"#, &ctx_with(None, &root));
-        // 外层 ok 仍为 true：页面要在诊断卡里渲染这条错误，而不是当成协议错误
-        assert_eq!(v["ok"], true, "{v}");
+        // 顶层 `ok` 必须跟随载荷：恒写 true 会让失败被页面当成「跑成了」，
+        // 诊断页只剩「还没有诊断结果」，错误原因永远上不了屏。
+        assert_eq!(v["ok"], false, "{v}");
         assert_eq!(v["diagnose"]["ok"], false, "{v}");
         assert!(
             v["diagnose"]["error"].as_str().unwrap_or("").contains("未配置线路"),
+            "{v}"
+        );
+        // 失败原因同时提到顶层：通用失败提示与操作记录才有真话可说。
+        assert!(
+            v["error"].as_str().unwrap_or("").contains("未配置线路"),
             "{v}"
         );
         let _ = std::fs::remove_dir_all(&root);

@@ -3585,6 +3585,11 @@ impl FormState {
                 body.push(json!({"Kind":"text","Text":text}));
             }
         }
+        // 失败原因必须上屏：诊断页以前从不渲染 notice，失败时只剩「还没有诊断结果」。
+        // 运行中不渲染，避免和「正在探测线路端点…」重复。
+        if !self.running && !self.notice.is_empty() {
+            body.push(text_tone(&self.notice, self.notice_tone));
+        }
         let mut nodes = vec![card(body)];
         if !self.running && !self.actions.is_empty() {
             let mut fix_nodes = vec![muted("可直接执行以下修复操作（完成后会自动更新状态）：")];
@@ -6405,7 +6410,20 @@ impl FormState {
                     .cloned()
                     .unwrap_or_default();
                 self.verdict = d.get("verdict").cloned().unwrap_or(Value::Null);
-                self.notice.clear();
+                // 失败载荷是 `{ok:false, error}`：没有 items/verdict。以前这里直接
+                // `notice.clear()`，页面只剩「还没有诊断结果」，原因永远看不到。
+                let error = d
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if error.is_empty() {
+                    self.notice.clear();
+                } else {
+                    self.notice = error;
+                    self.notice_tone = "warn";
+                }
             }
             None => {
                 self.actions.clear();

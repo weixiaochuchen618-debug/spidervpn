@@ -3432,13 +3432,17 @@ impl WebUi {
                 }
             }
         }
-        let devices_failed = state.get("ok").and_then(Value::as_bool) == Some(false)
+        // 只认「这次终态确实属于 server-devices」：别的命令失败不许把设备页换成
+        // 「读不到设备列表」——那是把别人的错误说成设备列表的错误。
+        let devices_command = finished_cmd == "server-devices";
+        let devices_failed = devices_command
+            && state.get("ok").and_then(Value::as_bool) == Some(false)
             && self
                 .form
                 .as_ref()
                 .map(|form| form.view == View::Devices)
                 .unwrap_or(false);
-        if (state.get("serverDevices").is_some() || devices_failed) && !device_command_error {
+        if devices_command && (state.get("serverDevices").is_some() || devices_failed) && !device_command_error {
             if let Some(form) = self.form.as_mut() {
                 form.absorb_devices(state);
             }
@@ -3477,9 +3481,11 @@ impl WebUi {
             }
         }
         // 诊断/还原是长命令：结果必须落回它还开着的表单里，不能只弹一句 Toast。
+        // **按 `op.cmd` 门禁**：以前只看视图，后台/自动操作的终态会被当成「诊断结果」
+        // 或「还原结果」吸收——维护页因此显示过一句无关的连接状态文案。
         if let Some(form) = self.form.as_mut() {
             match form.view {
-                View::Diagnose => form.absorb_diagnose(state),
+                View::Diagnose if finished_cmd == "diagnose" => form.absorb_diagnose(state),
                 View::Split => {
                     if let Some(cmd @ ("split-add" | "split-remove" | "guard-sync")) =
                         op.and_then(|value| value.get("cmd")).and_then(Value::as_str)
@@ -3487,8 +3493,8 @@ impl WebUi {
                         form.absorb(cmd, state);
                     }
                 }
-                // 解除交易保护已由上面的 guardRemove 分支处理；这里不能再套用还原的文案。
-                View::Maintenance if state.get("guardRemove").is_none() => form.absorb_restore(state),
+                // 解除交易保护由上面的 guardRemove 分支处理；还原只认它自己的终态。
+                View::Maintenance if finished_cmd == "restore" => form.absorb_restore(state),
                 _ => {}
             }
         }
@@ -8321,6 +8327,7 @@ mod tests {
 
         ui.finish_op(&serde_json::json!({
             "ok": true,
+            "op": {"cmd": "server-devices", "phase": "finished"},
             "serverDevices": {
                 "server": {
                     "name": "root@203.0.113.10", "user": "root", "host": "203.0.113.10",
@@ -8351,6 +8358,7 @@ mod tests {
         ui.route(r#"{"Type":"lineServer","Id":"hk","Sequence":1}"#, &fetch);
         ui.finish_op(&serde_json::json!({
             "ok": false,
+            "op": {"cmd": "server-devices", "phase": "failed"},
             "error": "这条线路不是本机部署的服务器线路",
             "serverDevices": {"error": "这条线路不是本机部署的服务器线路"},
         }));
@@ -8368,6 +8376,7 @@ mod tests {
         ui.route(r#"{"Type":"lineServer","Id":"hk","Sequence":1}"#, &fetch);
         ui.finish_op(&serde_json::json!({
             "ok": true,
+            "op": {"cmd": "server-devices", "phase": "finished"},
             "serverDevices": {
                 "server": {
                     "name": "自建 · 1.2.3.4", "host": "1.2.3.4", "port": 22, "user": "root",
@@ -9475,7 +9484,8 @@ mod tests {
         assert_eq!(serde_json::from_str::<Value>(command).unwrap(),
             json!({"cmd":"server-devices","Id":"hk"}));
 
-        ui.finish_op(&json!({"ok":true,"serverDevices":{
+        ui.finish_op(&json!({"ok":true,"op":{"cmd":"server-devices","phase":"finished"},
+            "serverDevices":{
             "server":{"id":"server-hk"},"tunnel":{"up":true},"devices":[],
             "mobile":{"state":"ready"}
         }}));
@@ -10249,7 +10259,8 @@ mod tests {
         let snap = ui.snapshot(&fetch);
         assert_eq!(snap["State"]["Form"]["PageActions"][0]["Disabled"], false);
 
-        ui.finish_op(&json!({"ok":true,"message":"已按凭据还原系统代理。",
+        ui.finish_op(&json!({"ok":true,"op":{"cmd":"restore","phase":"finished"},
+            "message":"已按凭据还原系统代理。",
             "maintenance":{"journal_present":false,"proxy_owned":false,"can_restore":false}}));
         let snap = ui.snapshot(&fetch);
         assert_eq!(snap["State"]["Form"]["ViewKey"], "maintenance", "还原后不关页面");
@@ -10270,7 +10281,7 @@ mod tests {
         assert!(ui.busy, "诊断是长命令，页面要进入等待态");
         assert_eq!(ui.snapshot(&fetch)["State"]["Form"]["ViewKey"], "diagnose");
 
-        ui.finish_op(&json!({"ok":true,"diagnose":{
+        ui.finish_op(&json!({"ok":true,"op":{"cmd":"diagnose","phase":"finished"},"diagnose":{
             "items":[{"text":"TCP 1.2.3.4:443  可建立连接，耗时 5 ms"}],
             "verdict":{"code":"ok","text":"线路端点可达","next":""}}}));
         let snap = ui.snapshot(&fetch);
