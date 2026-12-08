@@ -2940,7 +2940,7 @@ impl FormState {
         ));
         if self.guard_remove_pending {
             body.push(text_tone(
-                "确认解除交易保护？SpiderVPN 会删除自己创建的 WFP 阻止规则。下次连接会重新启用名单内程序的保护。TradeChannel 的规则由 TradeChannel 管理。",
+                "确认解除交易保护？Spider VPN 将移除它创建的 Windows 直连拦截规则。交易软件会按自身代理设置连接。下次连接会重新启用名单内程序的保护。",
                 "warn",
             ));
         }
@@ -6363,18 +6363,14 @@ impl FormState {
         let removed = state.get("guardRemove").cloned().unwrap_or(Value::Null);
         let ok = removed.get("ok").and_then(Value::as_bool) == Some(true);
         let guard = removed.get("guard").cloned().unwrap_or(Value::Null);
-        let reason = guard
-            .get("GuardEvidence")
-            .and_then(|e| e.get("Reason"))
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if ok && reason == "UserRemoved" {
+        let evidence = &guard["GuardEvidence"];
+        if ok && evidence["Reason"] == "UserRemoved" {
             self.notice = guard
                 .get("GuardSummary")
                 .and_then(Value::as_str)
                 .unwrap_or("交易保护已解除；下次连接会重新启用。")
                 .to_string();
-            self.notice_tone = "muted";
+            self.notice_tone = if evidence["LegacyGuardPresent"] == true { "warn" } else { "muted" };
         } else {
             self.notice = removed
                 .get("message")
@@ -9434,6 +9430,8 @@ mod tests {
         let text = form.render().to_string();
         assert!(text.contains("确认解除交易保护"), "{text}");
         assert!(text.contains("下次连接会重新启用"), "{text}");
+        assert!(text.contains("按自身代理设置连接"), "{text}");
+        assert!(!text.contains("TradeChannel"), "{text}");
 
         // 取消回到第一屏。
         form.event(&json!({"Event":"click","Id":"cancel-guard-remove"}));
@@ -9456,6 +9454,19 @@ mod tests {
         assert!(!form.running);
         assert!(!form.guard_remove_pending);
         assert!(form.render().to_string().contains("交易保护已解除"));
+
+        // 旧版规则仍在时，用警告显示后端报告的实际结果。
+        form.event(&json!({"Event":"click","Id":"guard-remove"}));
+        form.event(&json!({"Event":"click","Id":"confirm-guard-remove"}));
+        form.absorb_guard_remove(&json!({
+            "guardRemove": {"ok": true, "guard": {
+                "Guard": "Unprotected",
+                "GuardSummary": "Spider VPN 的交易保护已解除。系统仍有旧版拦截规则，可能影响交易软件联网。",
+                "GuardEvidence": {"Reason": "UserRemoved", "LegacyGuardPresent": true}
+            }}
+        }));
+        assert_eq!(form.notice_tone, "warn");
+        assert!(form.render().to_string().contains("系统仍有旧版拦截规则"));
 
         // 失败（例如交易软件还在运行）必须停在失败文案，不能冒充成功。
         form.event(&json!({"Event":"click","Id":"guard-remove"}));

@@ -39,10 +39,10 @@ mod imp {
     use super::super::identity::{device_path_from_app_id, IdentityEnv, IdentityError};
     use super::super::wfp::{
         classify, FilterRaw, Guid, Layer, ProviderDefinition, RawCondition, SubLayerDefinition,
-        WfpError, ACTION_BLOCK, CONDITION_ALE_APP_ID, FILTER_FLAG_PERSISTENT, FILTER_WEIGHT_BLOCK,
-        FWP_TYPE_BYTE_BLOB, FWP_TYPE_UINT64, MATCH_EQUAL, OBJECT_FLAG_PERSISTENT, OWNER_MARKER,
-        PROVIDER_DESCRIPTION, PROVIDER_GUID, PROVIDER_NAME, SUBLAYER_DESCRIPTION, SUBLAYER_GUID,
-        SUBLAYER_NAME, SUBLAYER_WEIGHT,
+        WfpError, ACTION_BLOCK, CONDITION_ALE_APP_ID, FILTER_FLAG_DISABLED, FILTER_FLAG_PERSISTENT,
+        FILTER_WEIGHT_BLOCK, FWP_TYPE_BYTE_BLOB, FWP_TYPE_UINT64, LEGACY_MARKER, LEGACY_PROVIDER_KEY,
+        LEGACY_SUBLAYER_KEY, MATCH_EQUAL, OBJECT_FLAG_PERSISTENT, OWNER_MARKER, PROVIDER_DESCRIPTION,
+        PROVIDER_GUID, PROVIDER_NAME, SUBLAYER_DESCRIPTION, SUBLAYER_GUID, SUBLAYER_NAME, SUBLAYER_WEIGHT,
     };
 
     /// 本次开机的标识：开机时刻（epoch 秒，取整）。
@@ -2496,6 +2496,23 @@ mod imp {
             Ok(all)
         }
 
+        /// 旧版残留规则可能在本版解除后继续拦截出站连接。只在读到有效拦截时提示。
+        fn legacy_blocks_present(engine: &WfpEngine) -> bool {
+            let provider = Guid::parse(LEGACY_PROVIDER_KEY).expect("legacy provider GUID");
+            let sublayer = Guid::parse(LEGACY_SUBLAYER_KEY).expect("legacy sublayer GUID");
+            Layer::ALL.into_iter().any(|layer| {
+                filter_enumerate(engine, provider, layer).is_ok_and(|filters| {
+                    filters.iter().any(|filter| {
+                        filter.provider_key == provider
+                            && filter.sublayer_key == sublayer
+                            && filter.provider_data == LEGACY_MARKER
+                            && filter.action_type == ACTION_BLOCK
+                            && filter.flags & FILTER_FLAG_DISABLED == 0
+                    })
+                })
+            })
+        }
+
         /// 读回：逐程序 × 逐协议族识别。**这是唯一能当证据的东西**（A19）。
         fn snapshot(
             engine: &WfpEngine,
@@ -2596,6 +2613,7 @@ mod imp {
                 detection.provider_present = provider_get(&engine, PROVIDER_GUID)?.is_some();
                 detection.sublayer_present = sublayer_get(&engine, SUBLAYER_GUID)?.is_some();
                 detection.infrastructure_verified = detection.provider_present && detection.sublayer_present;
+                detection.legacy_guard_present = Self::legacy_blocks_present(&engine);
                 Self::snapshot(&engine, ids, detection)
             })();
             let closed = engine.close_checked();
@@ -2705,10 +2723,14 @@ mod imp {
                     Err(e) => return Err(e),
                 }
                 txn.commit()?;
-                // 回读：必须确认 provider 真的没了
+                // 回读本版的规则容器，同时检查旧版是否还留有生效的拦截。
                 let mut detection = super::super::state::GuardDetection { bfe_ready: true, ..Default::default() };
                 detection.provider_present = provider_get(&engine, PROVIDER_GUID)?.is_some();
                 detection.sublayer_present = sublayer_get(&engine, SUBLAYER_GUID)?.is_some();
+                if detection.provider_present || detection.sublayer_present {
+                    return Err(WfpError::InvalidState);
+                }
+                detection.legacy_guard_present = Self::legacy_blocks_present(&engine);
                 Ok(super::super::state::GuardEvidence {
                     programs: Vec::new(),
                     detection,
