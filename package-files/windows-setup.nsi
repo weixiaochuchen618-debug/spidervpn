@@ -24,39 +24,13 @@ Function .onInit
         SetErrorLevel 1
         Quit
     ${EndIf}
-    InitPluginsDir
-    Call EnsureClientClosed
 FunctionEnd
 
-# 覆盖升级前先确认客户端没在跑。放在解压**之前**：否则用户会先看到一屏解压日志，
-# 再看到一句「安装未完成」，却不知道该做什么。
-# 「是」= 自动结束客户端与引擎并继续（应用没有退出命令，只能强杀；系统代理由
-# 还原凭据兜底，下次启动自动还原）；「否」= 我已手动退出，重新检测；「取消」= 中止。
-Function EnsureClientClosed
-    check:
-        nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "if (@(Get-Process spidervpn,spidervpn-ui,sing-box -ErrorAction SilentlyContinue).Count -gt 0) { exit 3 }"'
-        Pop $0
-        ${If} $0 != 3
-            Return
-        ${EndIf}
-        MessageBox MB_ICONEXCLAMATION|MB_YESNOCANCEL "检测到 Spider VPN 正在运行。$\n$\n是：自动关闭 Spider VPN 与连接引擎并继续安装（当前连接会断开，系统代理在下次启动时自动还原）$\n否：我已在托盘手动退出，重新检测$\n取消：中止安装（已安装的旧版本不受影响）" /SD IDYES
-        Pop $0
-        ${If} $0 = IDYES
-            nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "Get-Process spidervpn,spidervpn-ui,sing-box -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue; Start-Sleep -Milliseconds 1500; if (@(Get-Process spidervpn,spidervpn-ui,sing-box -EA SilentlyContinue).Count -gt 0) { exit 3 }"'
-            Pop $0
-            ${If} $0 = 3
-                MessageBox MB_ICONSTOP|MB_OK "无法结束 Spider VPN 进程。请在任务管理器手动结束后重新运行安装程序。"
-                SetErrorLevel 1
-                Quit
-            ${EndIf}
-            Goto check
-        ${EndIf}
-        ${If} $0 = IDNO
-            Goto check
-        ${EndIf}
-        SetErrorLevel 1
-        Quit
-FunctionEnd
+# 客户端在运行时的提醒与自动关闭全部交给安装脚本负责（三按钮对话框 + Stop-Client）。
+# 这里曾经用 MessageBox 加条件判断做过预检，但本机这套 NSIS 没有定义
+# IDYES / IDNO / IDCANCEL（WinMessages.nsh 不含它们），比较实际是拿弹窗返回值
+# 和空串比 —— 点「是」会直接落到 Quit：安装器退出、客户端也没被关。
+# 判定与结束进程都放在安装脚本里，那边的返回值是可靠的。
 
 Section "Spider VPN"
     InitPluginsDir
