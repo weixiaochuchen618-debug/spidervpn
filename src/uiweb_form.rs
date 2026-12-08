@@ -3567,7 +3567,8 @@ impl FormState {
         let code = self.verdict.get("code").and_then(Value::as_str).unwrap_or("");
         if self.running {
             body.push(json!({"Kind":"text","Text":"正在探测线路端点，最长约 30 秒；期间按钮不可点。"}));
-        } else if code.is_empty() && self.items.is_empty() {
+        } else if code.is_empty() && self.items.is_empty() && self.notice.is_empty() {
+            // 已经有失败原因（notice）时不能再挂「还没有诊断结果」——两句话互相打脸。
             body.push(muted("还没有诊断结果。点「重新诊断」跑一次。"));
         } else {
             let text = self.verdict.get("text").and_then(Value::as_str).unwrap_or("");
@@ -6369,13 +6370,21 @@ impl FormState {
         let ok = removed.get("ok").and_then(Value::as_bool) == Some(true);
         let guard = removed.get("guard").cloned().unwrap_or(Value::Null);
         let evidence = &guard["GuardEvidence"];
-        if ok && evidence["Reason"] == "UserRemoved" {
+        let reason = evidence["Reason"].as_str().unwrap_or("");
+        if ok && reason == "UserRemoved" {
             self.notice = guard
                 .get("GuardSummary")
                 .and_then(Value::as_str)
                 .unwrap_or("交易保护已解除；下次连接会重新启用。")
                 .to_string();
             self.notice_tone = if evidence["LegacyGuardPresent"] == true { "warn" } else { "muted" };
+        } else if ok {
+            // 命令跑完了，但回读没有确认「已解除」：绝不能按成功说，也绝不能沉默。
+            self.notice = format!(
+                "解除已执行，但回读未确认已解除（当前状态：{}）。请到首页查看交易保护状态。",
+                if reason.is_empty() { "未知" } else { reason }
+            );
+            self.notice_tone = "warn";
         } else {
             self.notice = removed
                 .get("message")

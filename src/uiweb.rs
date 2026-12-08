@@ -3327,6 +3327,9 @@ impl WebUi {
         self.quality_cache.clear();
         // 自动选路（A8）：探测结论要立刻上屏，缓存的 10 秒旧证据必须作废。
         self.auto_routes = None;
+        // 成功兜底用：这一趟终态有没有被某个吸收分支或提示接走。没人接走就说明
+        // 「命令跑完了，页面却什么都没发生」——那正是白名单/生产侧漏键的症状。
+        let mut consumed = false;
         if let Some(route) = state.get("autoRoute") {
             let message = route
                 .get("Note")
@@ -3335,6 +3338,7 @@ impl WebUi {
                 .unwrap_or("");
             if !message.is_empty() {
                 self.toast(message);
+                consumed = true;
             }
         }
         // 连接中的自动切换（A8 后续）：结论必须上屏，否则用户只会看到一次「无缘无故的断线」。
@@ -3345,6 +3349,7 @@ impl WebUi {
                 .unwrap_or("");
             if !message.is_empty() {
                 self.toast(message);
+                consumed = true;
             }
         }
         // 提权重启（长命令完成时触发平滑退出移交）。
@@ -3352,8 +3357,10 @@ impl WebUi {
             if state.get("relaunching").and_then(Value::as_bool) == Some(true) {
                 self.exit_for_elevate = true;
                 self.toast("正在以管理员身份重启 SpiderVPN…");
+                consumed = true;
             } else if state.get("alreadyElevated").and_then(Value::as_bool) == Some(true) {
                 self.toast("当前已以管理员身份运行");
+                consumed = true;
             }
         }
         // 按记录重试（A6）：成功时给一句「已重新连接」；失败由下面的通用失败分支
@@ -3365,23 +3372,28 @@ impl WebUi {
                 .unwrap_or("");
             if !message.is_empty() {
                 self.toast(message);
+                consumed = true;
             }
         }
         // 邀请管理（签发/查状态/作废）的回包。
         if let Some(payload) = state.get("invite") {
             self.absorb_invite(payload);
+            consumed = true;
         }
         // 校验邀请码的回包：成功转「待加入」，失败转失败态并给出人话与下一步。
         if let Some(verified) = state.get("pairVerify") {
             self.absorb_pair_verify(verified);
+            consumed = true;
         }
         // 加入的回包：成功转「已完成」（页面显示结果卡），失败转失败态。
         if let Some(joined) = state.get("pairJoin") {
             self.absorb_pair_join(joined);
+            consumed = true;
         }
         // 离线交接的三步（校验 / 生成申请 / 导入授权）。
         if let Some(offline) = state.get("pairOffline") {
             self.absorb_pair_offline(offline);
+            consumed = true;
         }
         // 自助部署只剩读指纹这一步是长命令；「开始部署」落的是部署任务（短命令，
         // 回包走 `absorb_reply`）。
@@ -3400,6 +3412,7 @@ impl WebUi {
             if let Some(form) = self.form.as_mut() {
                 if form.view == View::Deploy {
                     form.absorb_probe(state);
+                    consumed = true;
                 }
             }
         }
@@ -3420,15 +3433,19 @@ impl WebUi {
                     .is_none_or(|id| form.devices.pointer("/server/id") == Some(id))
                 {
                     form.absorb_mobile(state);
+                    consumed = true;
                 }
                 if state.get("serverDeviceRename").is_some() {
                     form.absorb_device_rename(state);
+                    consumed = true;
                 }
                 if state.get("serverUninstallPreview").is_some() {
                     form.absorb_uninstall_preview(state);
+                    consumed = true;
                 }
                 if state.get("serverUninstall").is_some() {
                     form.absorb_uninstall(state);
+                    consumed = true;
                 }
             }
         }
@@ -3445,6 +3462,7 @@ impl WebUi {
         if devices_command && (state.get("serverDevices").is_some() || devices_failed) && !device_command_error {
             if let Some(form) = self.form.as_mut() {
                 form.absorb_devices(state);
+                consumed = true;
             }
         }
         // 撤销设备的回包：成功要把那台设备从列表里摘掉，失败把原因留在页面上。
@@ -3452,6 +3470,7 @@ impl WebUi {
             if let Some(form) = self.form.as_mut() {
                 if form.view == View::Devices {
                     form.absorb_revoke(state);
+                    consumed = true;
                 }
             }
         }
@@ -3460,6 +3479,7 @@ impl WebUi {
             if let Some(form) = self.form.as_mut() {
                 if form.view == View::Devices {
                     form.absorb_device_forget(state);
+                    consumed = true;
                 }
             }
         }
@@ -3468,6 +3488,7 @@ impl WebUi {
             if let Some(form) = self.form.as_mut() {
                 if form.view == View::LineSettings {
                     form.absorb_line_network(state);
+                    consumed = true;
                 }
             }
         }
@@ -3477,6 +3498,7 @@ impl WebUi {
             if let Some(form) = self.form.as_mut() {
                 if form.view == View::Maintenance {
                     form.absorb_guard_remove(state);
+                    consumed = true;
                 }
             }
         }
@@ -3485,16 +3507,23 @@ impl WebUi {
         // 或「还原结果」吸收——维护页因此显示过一句无关的连接状态文案。
         if let Some(form) = self.form.as_mut() {
             match form.view {
-                View::Diagnose if finished_cmd == "diagnose" => form.absorb_diagnose(state),
+                View::Diagnose if finished_cmd == "diagnose" => {
+                    form.absorb_diagnose(state);
+                    consumed = true;
+                }
                 View::Split => {
                     if let Some(cmd @ ("split-add" | "split-remove" | "guard-sync")) =
                         op.and_then(|value| value.get("cmd")).and_then(Value::as_str)
                     {
                         form.absorb(cmd, state);
+                        consumed = true;
                     }
                 }
                 // 解除交易保护由上面的 guardRemove 分支处理；还原只认它自己的终态。
-                View::Maintenance if finished_cmd == "restore" => form.absorb_restore(state),
+                View::Maintenance if finished_cmd == "restore" => {
+                    form.absorb_restore(state);
+                    consumed = true;
+                }
                 _ => {}
             }
         }
@@ -3504,13 +3533,26 @@ impl WebUi {
             .as_ref()
             .map(|form| form.view == View::Deploy)
             .unwrap_or(false);
-        if !in_deploy && state.get("ok").and_then(Value::as_bool) == Some(false) {
+        // 诊断失败的原因已经由诊断页自己渲染（`absorb_diagnose` 读 `diagnose.error`），
+        // 通用失败提示再说一遍就是同一句话弹两次。
+        let diagnose_consumed = finished_cmd == "diagnose" && state.get("diagnose").is_some();
+        if !in_deploy && !diagnose_consumed && state.get("ok").and_then(Value::as_bool) == Some(false) {
             let message = state
                 .get("message")
                 .and_then(Value::as_str)
                 .or_else(|| state.get("error").and_then(Value::as_str))
                 .unwrap_or("操作没有完成");
             self.toast(message);
+        }
+        // 成功兜底（F5）：跑成了却没有任何吸收分支/提示接走，用户看到的就是
+        // 「点了没反应」。后台操作（`was_detached`）与部署页不弹，避免噪音。
+        if !consumed
+            && !was_detached
+            && !in_deploy
+            && !finished_cmd.is_empty()
+            && state.get("ok").and_then(Value::as_bool) == Some(true)
+        {
+            self.toast(&format!("{}已完成", command_label(&finished_cmd)));
         }
         if !was_detached && state.get("ok").and_then(Value::as_bool) == Some(true) {
             FollowUpOutcome::CompletedOk(finished_cmd)
@@ -10265,6 +10307,153 @@ mod tests {
         let snap = ui.snapshot(&fetch);
         assert_eq!(snap["State"]["Form"]["ViewKey"], "maintenance", "还原后不关页面");
         assert!(snap["State"]["Form"].to_string().contains("已按凭据还原系统代理"));
+    }
+
+    /// T2：解除回包必须能穿过宿主合并并落回维护页。
+    ///
+    /// 这是「点了确认解除却没有任何提示」那条缺陷的**唯一接缝**：生产侧不写
+    /// `guardRemove` 时，页面测试用直构造的回包照样全绿。
+    #[test]
+    fn the_guard_remove_reply_survives_the_host_side_merge() {
+        let guard = json!({
+            "Guard": "Unprotected",
+            "GuardSummary": "Spider VPN 的交易保护已解除。",
+            "GuardEvidence": {"Reason": "UserRemoved", "LegacyGuardPresent": false},
+        });
+        let raw = json!({
+            "ok": true,
+            "message": "Spider VPN 的交易保护已解除。",
+            "guard": guard.clone(),
+            "guardRemove": {"ok": true, "message": "Spider VPN 的交易保护已解除。", "guard": guard},
+        });
+        let mut state = merged_status_with(raw);
+        assert!(state.get("guardRemove").is_some(), "guardRemove 必须穿过白名单：{state}");
+        state["op"] = json!({"cmd": "guard-remove", "phase": "finished"});
+
+        let mut ui = WebUi::new();
+        let fetch = |c: &str| fetch(c);
+        ui.route(r#"{"Type":"maintenance","Sequence":1}"#, &fetch);
+        // 走真实的第一段点击：确认面板与「请先确认后果」都在。
+        ui.route(r#"{"Type":"form","Id":"guard-remove","Event":"click","Sequence":2}"#, &fetch);
+        assert!(ui.snapshot(&fetch).to_string().contains("确认解除交易保护？"), "前置：确认面板已出现");
+
+        ui.finish_op(&state);
+        let snap = ui.snapshot(&fetch).to_string();
+        assert!(snap.contains("交易保护已解除"), "解除结论必须上屏：{snap}");
+        assert!(!snap.contains("确认解除交易保护？"), "确认面板必须收起：{snap}");
+    }
+
+    /// T2：诊断失败必须能穿过宿主合并并显示原因，而不是退回「还没有诊断结果」。
+    #[test]
+    fn the_diagnose_failure_survives_the_host_side_merge() {
+        let raw = json!({
+            "ok": false,
+            "error": "未配置线路，无法诊断。请先导入线路或用 --set-line。",
+            "diagnose": {"ok": false, "error": "未配置线路，无法诊断。请先导入线路或用 --set-line。"},
+        });
+        let mut state = merged_status_with(raw);
+        state["op"] = json!({"cmd": "diagnose", "phase": "failed"});
+
+        let mut ui = WebUi::new();
+        let fetch = |c: &str| fetch(c);
+        ui.route(r#"{"Type":"diagnostics","Sequence":1}"#, &fetch);
+
+        ui.finish_op(&state);
+        let snap = ui.snapshot(&fetch).to_string();
+        assert!(snap.contains("未配置线路"), "诊断失败原因必须上屏：{snap}");
+        assert!(!snap.contains("还没有诊断结果"), "不能再退回空态文案：{snap}");
+        assert!(
+            !ui.toast.contains("未配置线路"),
+            "页内已经显示原因，不再重复弹通用失败提示：{}",
+            ui.toast
+        );
+    }
+
+    /// T3：别的命令的终态不许改写维护页 / 诊断页 / 设备页。
+    #[test]
+    fn other_commands_never_overwrite_the_page_they_did_not_start() {
+        let fetch = |c: &str| fetch(c);
+
+        // 维护页：确认面板与提示都不许被动。
+        let mut ui = WebUi::new();
+        ui.route(r#"{"Type":"maintenance","Sequence":1}"#, &fetch);
+        ui.route(r#"{"Type":"form","Id":"guard-remove","Event":"click","Sequence":2}"#, &fetch);
+        ui.finish_op(&json!({"ok": true, "op": {"cmd": "measure-latency", "phase": "finished"}}));
+        // 快照消费一次就清空 Toast，所以先取结论再看页面。
+        let toast = ui.toast.clone();
+        let snap = ui.snapshot(&fetch).to_string();
+        assert!(snap.contains("确认解除交易保护？"), "别的命令不许收起确认面板：{snap}");
+        assert!(snap.contains("请先确认后果"), "别的命令不许改写维护页提示：{snap}");
+        assert!(toast.contains("测速已完成"), "没人消费的成功要有一句结论：{toast}");
+
+        // 诊断页：结果不许被清空。
+        let mut ui = WebUi::new();
+        ui.route(r#"{"Type":"diagnostics","Sequence":1}"#, &fetch);
+        ui.finish_op(&json!({"ok": true, "op": {"cmd": "diagnose", "phase": "finished"},
+            "diagnose": {"items": [{"text": "TCP 1.2.3.4:443 可建立连接"}],
+                         "verdict": {"code": "ok", "text": "线路端点可达", "next": ""}}}));
+        ui.finish_op(&json!({"ok": true, "op": {"cmd": "connect", "phase": "finished"}}));
+        let snap = ui.snapshot(&fetch).to_string();
+        assert!(snap.contains("线路端点可达"), "别的命令不许清空诊断结果：{snap}");
+
+        // 设备页：别的命令失败不许把设备列表换成错误。
+        let mut ui = WebUi::new();
+        ui.route(r#"{"Type":"lineServer","Id":"hk","Sequence":1}"#, &fetch);
+        ui.finish_op(&json!({"ok": true, "op": {"cmd": "server-devices", "phase": "finished"},
+            "serverDevices": {"server": {"name": "自建 · 1.2.3.4"}, "devices": [{"address": "10.66.0.2"}]}}));
+        ui.finish_op(&json!({"ok": false, "op": {"cmd": "connect", "phase": "failed"},
+            "error": "端口被占用"}));
+        let snap = ui.snapshot(&fetch).to_string();
+        assert!(snap.contains("自建 · 1.2.3.4"), "别的命令失败不许把设备页换成别的内容：{snap}");
+        assert!(
+            !snap.contains("读不到设备列表"),
+            "别的命令失败不许把设备列表换成「读不到设备列表」：{snap}"
+        );
+    }
+
+    /// T4：成功兜底只在「没人消费」时响一次；页面已显示或后台操作都不响。
+    #[test]
+    fn a_successful_operation_with_no_consumer_says_so_exactly_once() {
+        let fetch = |c: &str| fetch(c);
+
+        let mut ui = WebUi::new();
+        ui.finish_op(&json!({"ok": true, "op": {"cmd": "measure-latency", "phase": "finished"}}));
+        assert!(ui.toast.contains("测速已完成"), "没人消费的成功要有一句结论：{}", ui.toast);
+
+        let mut ui = WebUi::new();
+        ui.route(r#"{"Type":"maintenance","Sequence":1}"#, &fetch);
+        ui.finish_op(&json!({"ok": true, "op": {"cmd": "guard-remove", "phase": "finished"},
+            "guardRemove": {"ok": true, "guard": {
+                "GuardSummary": "交易保护已解除。",
+                "GuardEvidence": {"Reason": "UserRemoved"}}}}));
+        assert!(!ui.toast.contains("已完成"), "页面已经显示结论，不再弹兜底：{}", ui.toast);
+
+        let mut ui = WebUi::new();
+        ui.detached.insert("measure-latency".to_string());
+        ui.finish_op(&json!({"ok": true, "op": {"cmd": "measure-latency", "phase": "finished"}}));
+        assert!(!ui.toast.contains("测速已完成"), "后台操作不弹兜底：{}", ui.toast);
+    }
+
+    /// T6：结构性护栏——生产侧不许再拿提权子进程协议词汇去比界面命令名。
+    ///
+    /// 这类缺陷（键永远不写出）只有源码级约束 + 生产侧可达性测试一起才拦得住：
+    /// 页面测试用直构造的回包，绕过生产侧与宿主合并。
+    #[test]
+    fn the_reply_producer_never_compares_child_protocol_words_to_ui_command_names() {
+        let ipc = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/ipc.rs"))
+            .expect("读得到 src/ipc.rs");
+        assert!(
+            !ipc.contains("guard_reply_payload(result, ctx, action.as_str())"),
+            "as_str() 是提权子进程协议词汇（remove/sync/…），拿它比 \"guard-remove\" 永远不相等"
+        );
+        assert!(
+            ipc.contains("GuardAction::Remove => \"guard-remove\""),
+            "解除回包必须按界面命令名写 guardRemove"
+        );
+        assert!(
+            ipc.contains("let ok = payload.get(\"ok\")"),
+            "诊断回包顶层 ok 必须跟随载荷"
+        );
     }
 
     #[test]

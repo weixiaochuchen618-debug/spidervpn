@@ -13132,6 +13132,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// T6：条件写键的三个键（`guardRemove` / `guardSyncPending` / `diagnose`）
+    /// 必须能从**真实命令**的回包里读到，不能只在页面测试里靠直构造存在。
+    #[test]
+    fn conditionally_written_reply_keys_are_reachable_from_real_commands() {
+        let root = tmp_root("cond-keys");
+        let ctx = ctx_with(None, &root);
+
+        let sync = call(r#"{"cmd":"guard-sync"}"#, &ctx);
+        assert_eq!(sync["guardSyncPending"], true, "同步失败也要带 guardSyncPending：{sync}");
+
+        let remove = call(r#"{"cmd":"guard-remove"}"#, &ctx);
+        assert!(remove.get("guardRemove").is_some(), "解除失败也要带 guardRemove：{remove}");
+
+        let diag = call(r#"{"cmd":"diagnose"}"#, &ctx);
+        assert_eq!(diag["ok"], false, "诊断失败顶层 ok 必须为假：{diag}");
+        assert!(diag["diagnose"]["error"].is_string(), "诊断失败原因要留在 diagnose 里：{diag}");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// P0-13 的**安全默认值**：`acknowledgeRunning` 只认明确的 `true`。
     ///
     /// 这条读法错了不会报错，只会让「提示」失效：默认 true = 白名单程序在跑也直接弹 UAC；
