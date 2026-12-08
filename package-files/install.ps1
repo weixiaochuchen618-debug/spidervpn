@@ -7,7 +7,10 @@ param(
     [switch]$NoDesktop,
     [switch]$NoStartMenu,
     # 安装程序已经问过用户「是否自动关闭并继续」，这里不再重复弹窗。
-    [switch]$AutoClose
+    [switch]$AutoClose,
+    # 由安装程序（NSIS）调用时一律带上：它已经自己问过了，脚本**不要弹任何窗口**——
+    # nsExec 起的子进程弹的窗口在真机上不显示，表现成「安装卡死」。
+    [switch]$NoDialog
 )
 $ErrorActionPreference = 'Stop'
 
@@ -35,6 +38,7 @@ if (-not $isAdmin) {
     if ($NoDesktop) { $command += ' -NoDesktop' }
     if ($NoStartMenu) { $command += ' -NoStartMenu' }
     if ($AutoClose) { $command += ' -AutoClose' }
+    if ($NoDialog) { $command += ' -NoDialog' }
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
     try {
         $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
@@ -136,8 +140,20 @@ while ($true) {
         Bad '连接引擎 sing-box 仍在运行，无法覆盖安装。请在任务管理器结束它后重试。'
     }
     $names = (($runningClient | ForEach-Object { $_.ProcessName }) | Sort-Object -Unique) -join '、'
+    if ($NoDialog) {
+        # 安装程序（NSIS）已经自己问过用户了：同意就关，不同意就明确失败，
+        # 绝不弹窗口 —— nsExec 起的子进程弹的窗口在真机上不显示。
+        if (-not $AutoClose) {
+            Bad 'Spider VPN 正在运行。请先退出客户端后重新运行安装程序，或在安装程序的提醒里选择「自动关闭并继续」。'
+        }
+        Write-Host '  正在关闭 Spider VPN…' -ForegroundColor Yellow
+        if (-not (Stop-Client)) {
+            Bad '无法结束 Spider VPN 进程。请在任务管理器手动结束后重新运行安装程序。'
+        }
+        continue
+    }
     if ($AutoClose) {
-        # 安装程序已经征得同意：直接关，不再弹第二个窗。
+        # 脚本化调用（不经安装程序）已经带了同意：直接关，不再弹第二个窗。
         Write-Host '  正在关闭 Spider VPN…' -ForegroundColor Yellow
         if (-not (Stop-Client)) {
             Bad '无法结束 Spider VPN 进程。请在任务管理器手动结束后重新运行安装程序。'

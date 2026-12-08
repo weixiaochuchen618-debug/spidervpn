@@ -18,19 +18,54 @@ ShowInstDetails show
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
+Var AutoClose
+
 Function .onInit
     ${IfNot} ${RunningX64}
         MessageBox MB_ICONSTOP|MB_OK "这个安装包适用于 Windows x64。" /SD IDOK
         SetErrorLevel 1
         Quit
     ${EndIf}
+    InitPluginsDir
+    StrCpy $AutoClose "0"
+    Call EnsureClientClosed
 FunctionEnd
 
-# 客户端在运行时的提醒与自动关闭全部交给安装脚本负责（三按钮对话框 + Stop-Client）。
-# 这里曾经用 MessageBox 加条件判断做过预检，但本机这套 NSIS 没有定义
-# IDYES / IDNO / IDCANCEL（WinMessages.nsh 不含它们），比较实际是拿弹窗返回值
-# 和空串比 —— 点「是」会直接落到 Quit：安装器退出、客户端也没被关。
-# 判定与结束进程都放在安装脚本里，那边的返回值是可靠的。
+# 客户端在运行时由**安装器自己**提醒：只有它能可靠拿到用户的点击。
+# 安装脚本（nsExec 起的子进程）弹的窗口在真机上根本不显示，表现成「安装卡死」。
+#
+# 判定一律用**数字**：本机这套 NSIS 没有定义 IDYES / IDNO / IDCANCEL
+# （WinMessages.nsh 不含它们），写 ${If} $0 = IDYES 实际是拿返回值和空串比，
+# 点「是」会直接落到 Quit。  是 = 6，否 = 7，取消 = 2。
+Function EnsureClientClosed
+    check:
+        nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "if (@(Get-Process spidervpn,spidervpn-ui,sing-box -ErrorAction SilentlyContinue).Count -gt 0) { exit 3 }"'
+        Pop $0
+        ${If} $0 != 3
+            Return
+        ${EndIf}
+        ${If} ${Silent}
+            # 静默安装没人可问：按自动关闭继续。
+            StrCpy $AutoClose "1"
+            Return
+        ${EndIf}
+        MessageBox MB_ICONEXCLAMATION|MB_YESNOCANCEL "检测到 Spider VPN 正在运行。$\n$\n是：自动关闭 Spider VPN 与连接引擎并继续安装（当前连接会断开，系统代理在下次启动时自动还原）$\n否：我已在托盘手动退出，重新检测$\n取消：中止安装（已安装的旧版本不受影响）" /SD IDYES
+        Pop $0
+        ${If} $0 = 6
+            StrCpy $AutoClose "1"
+            Return
+        ${EndIf}
+        ${If} $0 = 7
+            Goto check
+        ${EndIf}
+        # 取消（2）或任何认不出的返回值：一律中止，绝不替用户做决定。
+        SetErrorLevel 1
+        Quit
+FunctionEnd
+
+# 安装脚本只负责执行：结束进程（-AutoClose）与安装本身。
+# 提醒与选择都在 .onInit 里完成，脚本一律带 -NoDialog，不再弹任何窗口。
+# 便携包「一键安装.cmd」不经过这里，由脚本自己弹三按钮对话框（那条路径有可见控制台）。
 
 Section "Spider VPN"
     InitPluginsDir
@@ -53,7 +88,12 @@ Section "Spider VPN"
         Abort "无法准备 Windows PowerShell 安装环境。"
     ${EndIf}
     # NSIS runs as an x86 process, so use the native PowerShell alias.
-    nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\payload\install\install.ps1"'
+    # 安装脚本一律不弹窗（-NoDialog）：提醒已经由安装器问过了。
+    StrCpy $1 '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\payload\install\install.ps1" -NoDialog'
+    ${If} $AutoClose = "1"
+        StrCpy $1 '$1 -AutoClose'
+    ${EndIf}
+    nsExec::ExecToLog '$1'
     Pop $0
     ${If} $0 != "0"
         SetErrorLevel 1
