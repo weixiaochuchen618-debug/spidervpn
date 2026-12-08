@@ -5416,6 +5416,15 @@ fn diagnose_payload(ctx: &Ctx) -> serde_json::Value {
         "items": items,
         "actions": actions,
         "verdict": verdict,
+        // 交易保护结论：诊断页要把它做成与线路结论**并列**的结论条。
+        // 以前它只以明细行的形式出现，还带着枚举码与「依据…核验」。
+        "guard": {
+            "State": guard.state.as_str(),
+            "Summary": guard.summary.clone(),
+            "Reason": guard.reason.as_str(),
+            "TradeProgramCount": guard.trade_program_count,
+            "LegacyGuardPresent": guard.detection.legacy_guard_present,
+        },
         // 与 `--diagnose` 的退出码同义：有目标、且至少一个可达，才算"探通了"。
         "reachable": !plan.tcp.is_empty() && crate::diagnose::any_reachable(&probes),
     })

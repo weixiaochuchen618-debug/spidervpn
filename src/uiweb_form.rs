@@ -150,6 +150,9 @@ pub struct FormState {
     /// 诊断结论与运行态。
     pub verdict: Value,
     pub actions: Vec<Value>,
+    /// 交易保护结论（诊断回包里的 `guard`）。诊断页要把它做成与线路结论**并列**的
+    /// 结论条 —— 以前它只埋在明细第 5 行，还带着枚举码与「依据…核验」。
+    pub diagnose_guard: Value,
     pub pending_diag_fix: Option<String>,
     pub running: bool,
     /// 维护页的代理状态（`maintenance-status` 回包里的 maintenance）。
@@ -701,6 +704,7 @@ impl FormState {
             history_open: None,
             verdict: Value::Null,
             actions: Vec::new(),
+            diagnose_guard: Value::Null,
             pending_diag_fix: None,
             running: false,
             maintenance: Value::Null,
@@ -3574,59 +3578,97 @@ impl FormState {
     }
 
     fn render_diagnose(&self) -> Value {
-        let mut body = Vec::new();
         let code = self.verdict.get("code").and_then(Value::as_str).unwrap_or("");
+        let mut nodes = Vec::new();
+
+        // ── 1) 结论条：失败原因 → 线路结论 → 交易保护结论 ──────────────
         if self.running {
-            body.push(json!({"Kind":"text","Text":"正在探测线路端点，最长约 30 秒；期间按钮不可点。"}));
-        } else if code.is_empty() && self.items.is_empty() && self.notice.is_empty() {
-            // 已经有失败原因（notice）时不能再挂「还没有诊断结果」——两句话互相打脸。
-            body.push(muted("还没有诊断结果。点「重新诊断」跑一次。"));
+            let text = if self.notice.is_empty() {
+                "正在探测线路端点，最长约 30 秒；期间按钮不可点。"
+            } else {
+                self.notice.as_str()
+            };
+            nodes.push(conclusion(text, "info"));
         } else {
+            if !self.notice.is_empty() {
+                nodes.push(conclusion(&self.notice, &self.notice_tone));
+            }
             let text = self.verdict.get("text").and_then(Value::as_str).unwrap_or("");
             if !text.is_empty() {
-                body.push(text_tone(text, if code == "ok" { "ok" } else { "warn" }));
+                let next = self.verdict.get("next").and_then(Value::as_str).unwrap_or("");
+                let line = if next.is_empty() {
+                    text.to_string()
+                } else {
+                    format!("{text} 下一步：{next}")
+                };
+                nodes.push(conclusion(&line, if code == "ok" { "ok" } else { "warn" }));
             }
-            let next = self.verdict.get("next").and_then(Value::as_str).unwrap_or("");
-            if !next.is_empty() {
-                body.push(json!({"Kind":"text","Text":format!("下一步：{next}")}));
-            }
-        }
-        for item in &self.items {
-            let text = item.get("text").and_then(Value::as_str).unwrap_or("").to_string();
-            if !text.is_empty() {
-                body.push(json!({"Kind":"text","Text":text}));
-            }
-        }
-        // 失败原因必须上屏：诊断页以前从不渲染 notice，失败时只剩「还没有诊断结果」。
-        // 运行中不渲染，避免和「正在探测线路端点…」重复。
-        if !self.running && !self.notice.is_empty() {
-            body.push(text_tone(&self.notice, self.notice_tone));
-        }
-        let mut nodes = vec![card(body)];
-        if !self.running && !self.actions.is_empty() {
-            let mut fix_nodes = vec![muted("可直接执行以下修复操作（完成后会自动更新状态）：")];
-            for action in &self.actions {
-                let id = action.get("Id").and_then(Value::as_str).unwrap_or("");
-                let label = action.get("Label").and_then(Value::as_str).unwrap_or("执行修复");
-                let reason = action.get("Reason").and_then(Value::as_str).unwrap_or("");
-                let tone = action.get("Tone").and_then(Value::as_str).unwrap_or("primary");
-                if !id.is_empty() {
-                    if !reason.is_empty() {
-                        fix_nodes.push(text_tone(reason, if tone == "warn" { "warn" } else { "muted" }));
-                    }
-                    fix_nodes.push(button(
-                        &format!("diag-fix:{id}"),
-                        "DiagFix",
-                        label,
-                        if tone == "warn" { "danger" } else { "primary" },
-                        false,
-                    ));
+            // 交易保护与线路**并列**：未连接时线路结论只讲端口，交易保护必须自己有一句。
+            if let Some(guard) = self.diagnose_guard.as_object() {
+                let summary = guard.get("Summary").and_then(Value::as_str).unwrap_or("");
+                if !summary.is_empty() {
+                    let state = guard.get("State").and_then(Value::as_str).unwrap_or("");
+                    let count = guard.get("TradeProgramCount").and_then(Value::as_i64).unwrap_or(0);
+                    let tone = if count <= 0 {
+                        "info"
+                    } else if state == "Protected" {
+                        "ok"
+                    } else {
+                        "warn"
+                    };
+                    nodes.push(conclusion(summary, tone));
                 }
             }
-            if fix_nodes.len() > 1 {
-                nodes.push(card(fix_nodes));
+            if nodes.is_empty() {
+                nodes.push(card(vec![muted("还没有诊断结果。点「重新诊断」跑一次。")]));
             }
         }
+
+        // ── 2) 需要你处理：按优先级排序，最多两条，其余进「更多操作」────
+        if !self.running && !self.actions.is_empty() {
+            let mut ordered: Vec<&Value> = self.actions.iter().collect();
+            ordered.sort_by_key(|action| {
+                action_priority(action.get("Id").and_then(Value::as_str).unwrap_or(""))
+            });
+            let split = ordered.len().min(2);
+            let (primary, rest) = ordered.split_at(split);
+            if !primary.is_empty() {
+                let mut fix_nodes = vec![muted("需要你处理（完成后会自动更新状态）：")];
+                for action in primary {
+                    push_diag_action(&mut fix_nodes, action);
+                }
+                nodes.push(card(fix_nodes));
+            }
+            if !rest.is_empty() {
+                let mut more = Vec::new();
+                for action in rest {
+                    push_diag_action(&mut more, action);
+                }
+                nodes.push(details("diagnose-more-actions", "更多操作", more, false));
+            }
+        }
+
+        // ── 3) 细节：原始证据全部保留，默认折叠 ────────────────────────
+        if !self.items.is_empty() {
+            let mut detail = Vec::new();
+            for item in &self.items {
+                let text = item.get("text").and_then(Value::as_str).unwrap_or("").to_string();
+                if !text.is_empty() {
+                    detail.push(json!({"Kind":"text","Text":text}));
+                }
+            }
+            // 折叠后仍然要能排障：给一个纯前端复制按钮（不发宿主事件）。
+            detail.push(json!({
+                "Kind": "button",
+                "Id": "copy-diagnostics",
+                "Name": "CopyDiagnostics",
+                "Text": "复制诊断明细",
+                "Tone": "ghost",
+                "Target": "diagnose-detail",
+            }));
+            nodes.push(details("diagnose-detail", "诊断明细", detail, false));
+        }
+
         json!({
             "ViewKey": self.view_key(),
             "ParentPage": "settings",
@@ -6436,6 +6478,7 @@ impl FormState {
                     .cloned()
                     .unwrap_or_default();
                 self.verdict = d.get("verdict").cloned().unwrap_or(Value::Null);
+                self.diagnose_guard = d.get("guard").cloned().unwrap_or(Value::Null);
                 // 失败载荷是 `{ok:false, error}`：没有 items/verdict。以前这里直接
                 // `notice.clear()`，页面只剩「还没有诊断结果」，原因永远看不到。
                 let error = d
@@ -6453,6 +6496,7 @@ impl FormState {
             }
             None => {
                 self.actions.clear();
+                self.diagnose_guard = Value::Null;
                 self.notice = reply_message(state, "诊断没有完成");
                 self.notice_tone = "warn";
             }
@@ -6905,6 +6949,43 @@ fn conclusion(text: &str, tone: &str) -> Value {
         _ => "muted",
     };
     card_tone(vec![text_tone(text, inner)], tone)
+}
+
+/// 诊断动作的优先级：能立刻自助完成、影响面小的排前面。
+///
+/// 以前按生成顺序堆叠，「启用交易保护」与「切换 TUN 全局接管」两个不同主题并排，
+/// 用户不知道先点哪个。
+fn action_priority(id: &str) -> u8 {
+    match id {
+        "ResampleLatency" => 0,   // 自助、零风险
+        "EnableWfpGuard" => 1,    // 保护类，可能一次 UAC
+        "SwitchTradeNative" => 2, // 改配置并重连
+        "SetCompatibleTcp" => 3,  // 改连接方式
+        "ElevateAdmin" => 4,      // 提权重启
+        "EnableTun" => 5,         // 改接管方式
+        _ => 6,
+    }
+}
+
+/// 一条诊断动作 = 一句理由 + 一个按钮。
+fn push_diag_action(nodes: &mut Vec<Value>, action: &Value) {
+    let id = action.get("Id").and_then(Value::as_str).unwrap_or("");
+    if id.is_empty() {
+        return;
+    }
+    let label = action.get("Label").and_then(Value::as_str).unwrap_or("执行修复");
+    let reason = action.get("Reason").and_then(Value::as_str).unwrap_or("");
+    let tone = action.get("Tone").and_then(Value::as_str).unwrap_or("primary");
+    if !reason.is_empty() {
+        nodes.push(text_tone(reason, if tone == "warn" { "warn" } else { "muted" }));
+    }
+    nodes.push(button(
+        &format!("diag-fix:{id}"),
+        "DiagFix",
+        label,
+        if tone == "warn" { "danger" } else { "primary" },
+        false,
+    ));
 }
 
 /// 竖向堆叠容器（`wf-stack`）。卡片本身不是 flex 容器：直接放两个输入框会贴在一起，
@@ -10916,6 +10997,47 @@ mod tests {
         assert!(steps.is_empty());
         assert_eq!(form.take_diag_fix_request().as_deref(), Some("EnableWfpGuard"));
         assert!(form.take_diag_fix_request().is_none());
+    }
+
+    /// 0.3.0：诊断页三段式 —— 结论条（线路 + 交易保护**并列**）、需要你处理 ≤2 条、
+    /// 细节默认折叠且原文保真。
+    #[test]
+    fn diagnose_leads_with_two_conclusions_and_caps_the_actions() {
+        let mut form = FormState::diagnose();
+        form.absorb_diagnose(&json!({"ok": true, "diagnose": {
+            "items": [{"text": "TCP 1.2.3.4:443 可建立连接"}],
+            "verdict": {"code": "ok", "text": "线路端点可达", "next": ""},
+            "guard": {"State": "Unprotected", "Summary": "交易保护未启用。", "TradeProgramCount": 2},
+            "actions": [
+                {"Id": "EnableTun", "Label": "切换 TUN 全局接管", "Reason": "线路支持 TUN", "Tone": "primary"},
+                {"Id": "EnableWfpGuard", "Label": "启用交易保护 (WFP)", "Reason": "保护未启用", "Tone": "warn"},
+                {"Id": "ResampleLatency", "Label": "立即重测延迟", "Reason": "数据较旧", "Tone": "primary"}
+            ]
+        }}));
+        let view = form.render();
+        let nodes = view["Nodes"].as_array().expect("节点数组");
+
+        // 前两条都是结论条：线路 + 交易保护。
+        assert_eq!(nodes[0]["Tone"], "ok", "线路结论：{view}");
+        assert!(nodes[0].to_string().contains("线路端点可达"));
+        assert_eq!(nodes[1]["Tone"], "warn", "交易保护未启用必须是 warn：{view}");
+        assert!(nodes[1].to_string().contains("交易保护未启用"));
+
+        // 需要你处理：按优先级取前两条，第三条进「更多操作」。
+        let text = view.to_string();
+        assert!(text.contains("diagnose-more-actions"), "超出两条要进更多操作：{text}");
+        let primary = nodes[2].to_string();
+        assert!(
+            primary.contains("立即重测延迟") && primary.contains("启用交易保护"),
+            "主区应是优先级最高的两条：{primary}"
+        );
+        assert!(!primary.contains("切换 TUN"), "第三条不能挤进主区：{primary}");
+
+        // 细节默认折叠，原文一行不少，并且能复制。
+        assert!(text.contains("diagnose-detail"), "{text}");
+        assert!(text.contains("\"Open\":false"), "细节默认收起：{text}");
+        assert!(text.contains("TCP 1.2.3.4:443 可建立连接"), "明细原文必须保留：{text}");
+        assert!(text.contains("CopyDiagnostics"), "折叠后要能复制：{text}");
     }
 }
 
