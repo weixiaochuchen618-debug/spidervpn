@@ -322,7 +322,7 @@ if (-not $NoStartMenu) {
 }
 
 # 注册 Windows「应用与功能 / 程序和功能」64 位卸载项。
-$displayVersion = '0.2.3'
+$displayVersion = '0.3.0'
 try {
     $verOut = (& $dstExe --version | Select-Object -First 1)
     if ($verOut -match '([0-9]+\.[0-9]+\.[0-9]+)') { $displayVersion = $Matches[1] }
