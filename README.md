@@ -2,7 +2,7 @@
 
 Windows 桌面 VPN 客户端。自带服务器部署、线路管理、交易程序直连阻断，单文件可执行程序，装完即用。
 
-> 当前版本：**0.2.2**（Windows 10/11 x64）
+> 当前版本：**0.2.3**（Windows 10/11 x64）
 
 Spider VPN 不绑定任何服务商。它管理的是**你自己的服务器**：一台 Linux VPS、一份 WireGuard 配置，或者任意支持 socks 的本地客户端。所有线路、密钥、连接记录都留在本机 `C:\SpiderVPN\data`，程序不向任何第三方上报。
 
@@ -84,11 +84,11 @@ Spider VPN 不绑定任何服务商。它管理的是**你自己的服务器**�
 
 ### 方式一：安装包（推荐）
 
-1. 到 [Releases](https://github.com/weixiaochuchen618-debug/spidervpn/releases) 下载 `SpiderVPN-0.2.2-windows-x64-Setup.exe`
+1. 到 [Releases](https://github.com/weixiaochuchen618-debug/spidervpn/releases) 下载 `SpiderVPN-0.2.3-windows-x64-Setup.exe`
 2. 双击运行并批准 Windows 管理员权限提示，按向导完成安装
 3. 从桌面或开始菜单打开 **Spider VPN**
 
-或下载便携压缩包 `SpiderVPN-0.2.2-windows-x64.zip`，解压后双击 **一键安装.cmd** 即可安装。
+或下载便携压缩包 `SpiderVPN-0.2.3-windows-x64.zip`，解压后双击 **一键安装.cmd** 即可安装。
 
 程序安装在 `C:\SpiderVPN`，一般代理模式可直接运行；如需启用 **TUN 全局模式** 或内核级交易保护，可在软件内直接点击切换并确认 UAC 提权，或右键快捷方式选择「以管理员身份运行」。
 

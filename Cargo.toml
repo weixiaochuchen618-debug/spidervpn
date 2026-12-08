@@ -1,6 +1,6 @@
 [package]
 name = "spidervpn"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2021"
 default-run = "spidervpn"
 description = "SpiderVPN — Windows 桌面 VPN 客户端：自建服务器部署、线路管理、交易程序直连阻断。"
