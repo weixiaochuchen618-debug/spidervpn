@@ -1182,7 +1182,8 @@ pub fn remove_explicit(
     }
     let req =
         build_request(GuardAction::Remove, &resolved.programs, cfg, store, cache, hooks, true);
-    match (hooks.request)(&req) {
+    let reply = match (hooks.request)(&req) {
+        Ok(reply) => reply,
         Err(e) => {
             // 拒绝/失败：解除**没有**发生，绝不能悄悄返回「已解除」。
             if e.is_declined() {
@@ -1192,26 +1193,25 @@ pub fn remove_explicit(
             }
             return Err(e.message());
         }
-        Ok(_) => {}
-    }
+    };
+    let ev = validate_reply(&reply, &[])?;
     cache.mark_invalidated(InvalidReason::UserRemove);
     // 回读：子进程已写 `Removed` 标记并删除 `Evidence` 值；若还能读到「provider 仍在」，
     // 就说明规则没删干净，不能说「已解除」。
     match store.read() {
         Ok(rec) if rec.provider_present => {
-            Err("规则可能仍在，需要管理员确认后才能解除".to_string())
+            return Err("规则可能仍在，需要管理员确认后才能解除".to_string());
         }
-        Ok(_) => {
-            cache.clear_verify_pending();
-            Ok(status_with(Some(cfg), store, cache, hooks))
-        }
-        // 读不到 = 也没有证据说 provider 还在；解除已由子进程回读确认
-        Err(RecordError::Missing) => {
-            cache.clear_verify_pending();
-            Ok(status_with(Some(cfg), store, cache, hooks))
-        }
-        Err(e) => Err(format!("解除后回读失败：{}", e.message())),
+        Ok(_) | Err(RecordError::Missing) => {}
+        Err(e) => return Err(format!("解除后回读失败：{}", e.message())),
     }
+    cache.clear_verify_pending();
+    let mut status = status_with(Some(cfg), store, cache, hooks);
+    status.detection.legacy_guard_present = ev.detection.legacy_guard_present;
+    if status.reason == GuardReason::UserRemoved && status.detection.legacy_guard_present {
+        status.summary = "Spider VPN 的交易保护已解除。系统仍有旧版拦截规则，可能影响交易软件联网。".into();
+    }
+    Ok(status)
 }
 
 /// 显式重新核验（用户点「重新核验 / 运行诊断」）。`explicit=true` 绕过抑制窗。
@@ -1426,6 +1426,29 @@ mod tests {
         let cfg = cfg_with(&[("t.exe", None)]);
         let err = remove_explicit(&cfg, &store, &cache, &hooks).unwrap_err();
         assert!(err.contains("请先退出交易软件"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn remove_reports_legacy_blocks_from_the_elevated_readback() {
+        let dir = tmp("remove-legacy");
+        let store = IsolatedFileStore::new(&dir).unwrap();
+        let exe = dir.join("trader.exe");
+        std::fs::write(&exe, []).unwrap();
+        let cfg = cfg_with(&[("trader.exe", exe.to_str())]);
+        store.write_removed(&RemovedMarker::new("2026-12-08T00:00:00Z", "test")).unwrap();
+        let mut hooks = hooks_inert();
+        hooks.request = Box::new(|req| {
+            assert_eq!(req.action, GuardAction::Remove);
+            let mut evidence = GuardEvidence::default();
+            evidence.detection.legacy_guard_present = true;
+            Ok(GuardReply { result: Ok(evidence), notes: Vec::new() })
+        });
+        let status = remove_explicit(&cfg, &store, &GuardCache::new(), &hooks).unwrap();
+        assert_eq!(status.reason, GuardReason::UserRemoved);
+        assert!(status.detection.legacy_guard_present);
+        assert!(status.summary.contains("系统仍有旧版拦截规则"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

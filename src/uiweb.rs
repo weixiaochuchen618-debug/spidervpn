@@ -501,7 +501,7 @@ impl WebUi {
 
     /// 断开确认对话框。**只按当次 status 的 Guard 说话**（P0-11）：
     /// - `Protected` 才允许说「仍会阻止直连」，且必须带核验时龄；
-    /// - `Unprotected` 明确说断开后可以直连，并区分用户主动解除/没有需要保护的程序；
+    /// - `Unprotected` 说明本版保护的状态，并区分用户主动解除/没有需要保护的程序；
     /// - `Unknown` 绝不说保护生效，只说无法确认。
     fn disconnect_dialog(fetch: &dyn Fn(&str) -> Value) -> Value {
         let st = fetch(r#"{"cmd":"status"}"#);
@@ -524,7 +524,7 @@ impl WebUi {
         } else if guard == "Unprotected" {
             let note = match reason {
                 "UserRemoved" => {
-                    "交易保护已解除；下次连接会重新启用。断开后名单中的交易程序将可以直接上网。"
+                    "Spider VPN 的交易保护已解除。交易软件会按自身代理设置连接。下次连接会重新启用保护。"
                 }
                 "EmptyProgramList" | "NoTradePrograms" => {
                     "当前名单里没有需要保护的程序；断开后不存在名单程序被放行的额外风险。"
@@ -5652,6 +5652,11 @@ mod tests {
         assert!(text.contains("交易保护未启用"), "{text}");
         assert!(text.contains("可以直接上网"), "{text}");
         assert!(!text.contains("仍会阻止"), "未保护时不得说会阻止：{text}");
+
+        let dialog = WebUi::disconnect_dialog(&with_guard("Unprotected", "UserRemoved", ""));
+        let text = dialog.to_string();
+        assert!(text.contains("Spider VPN 的交易保护已解除"), "{text}");
+        assert!(text.contains("按自身代理设置连接"), "{text}");
 
         let dialog = WebUi::disconnect_dialog(&with_guard("Unknown", "NotVerifiedYet", ""));
         let text = dialog.to_string();
