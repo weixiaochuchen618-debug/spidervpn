@@ -2931,19 +2931,23 @@ impl FormState {
         if !endpoint.is_empty() {
             body.push(muted(&format!("凭据记录的原值：{endpoint}")));
         }
-        if !self.notice.is_empty() {
-            body.push(muted(&self.notice));
-        }
-        body.push(muted("还原只改系统代理并清理凭据，不改线路配置、不联网。"));
-        body.push(muted(
-            "「解除交易保护」只在准备停用本工具时使用；日常断开连接无需解除。",
-        ));
         if self.guard_remove_pending {
             body.push(text_tone(
                 "确认解除交易保护？Spider VPN 将移除它创建的 Windows 直连拦截规则。交易软件会按自身代理设置连接。下次连接会重新启用名单内程序的保护。",
                 "warn",
             ));
         }
+        // 静态说明收进折叠区：它们是「这个页面能做什么」，不是「这次操作的结果」。
+        // 以前和结论同级同色，用户得逐行找「到底解没解除」。
+        body.push(details(
+            "maintenance-help",
+            "这个页面能做什么",
+            vec![
+                muted("还原只改系统代理并清理凭据，不改线路配置、不联网。"),
+                muted("「解除交易保护」只在准备停用本工具时使用；日常断开连接无需解除。"),
+            ],
+            false,
+        ));
 
         let mut actions = vec![button(
             "restore-proxy",
@@ -2972,13 +2976,20 @@ impl FormState {
         }
         actions.push(button("back", "PageBack", "返回", "ghost", false));
 
+        // 结论条永远排第一：有结果（或正在跑）时，一眼看到「成没成」。
+        let mut nodes = Vec::new();
+        if !self.notice.is_empty() {
+            nodes.push(conclusion(&self.notice, &self.notice_tone));
+        }
+        nodes.push(card(body));
+
         json!({
             "ViewKey": self.view_key(),
             "ParentPage": "settings",
             "Generation": self.generation,
             "Title": "维护与恢复",
             "Description": "",
-            "Nodes": [card(body)],
+            "Nodes": nodes,
             "PageActions": actions,
             "Actions": [],
         })
@@ -4369,6 +4380,7 @@ impl FormState {
             ("click", View::Maintenance) if id == "restore-proxy" => {
                 self.running = true;
                 self.notice = "正在还原系统代理…".into();
+                self.notice_tone = "info".into();
                 self.restructure();
                 steps.push(Step::Long(cmd("restore", &[])));
             }
@@ -4377,11 +4389,13 @@ impl FormState {
             ("click", View::Maintenance) if id == "guard-remove" => {
                 self.guard_remove_pending = true;
                 self.notice = "请先确认后果，再解除交易保护。".into();
+                self.notice_tone = "info".into();
                 self.restructure();
             }
             ("click", View::Maintenance) if id == "confirm-guard-remove" => {
                 self.running = true;
                 self.notice = "正在解除交易保护…".into();
+                self.notice_tone = "info".into();
                 self.restructure();
                 steps.push(Step::Long(cmd("guard-remove", &[])));
             }
@@ -6356,8 +6370,10 @@ impl FormState {
         if let Some(m) = state.get("maintenance") {
             self.maintenance = m.clone();
         }
+        let ok = state.get("ok").and_then(Value::as_bool) == Some(true);
         self.notice = reply_message(state, "还原没有完成");
-        self.notice_tone = "muted";
+        // 成功与失败必须看得出区别：以前恒为 `muted`，两者长得一模一样。
+        self.notice_tone = if ok { "ok" } else { "bad" };
         self.restructure();
     }
 
@@ -6377,7 +6393,7 @@ impl FormState {
                 .and_then(Value::as_str)
                 .unwrap_or("交易保护已解除；下次连接会重新启用。")
                 .to_string();
-            self.notice_tone = if evidence["LegacyGuardPresent"] == true { "warn" } else { "muted" };
+            self.notice_tone = if evidence["LegacyGuardPresent"] == true { "warn" } else { "ok" };
         } else if ok {
             // 命令跑完了，但回读没有确认「已解除」：绝不能按成功说，也绝不能沉默。
             self.notice = format!(
@@ -6394,7 +6410,8 @@ impl FormState {
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or("解除没有完成；规则可能仍在，需要管理员确认后才能解除。")
                 .to_string();
-            self.notice_tone = "warn";
+            // 失败必须是 `bad`：以前用 `warn`，和「回读未确认」混在一起分不出轻重。
+            self.notice_tone = "bad";
         }
         self.restructure();
     }
@@ -6867,6 +6884,27 @@ fn with_hint(mut node: Value, hint: &str) -> Value {
 
 fn card(children: Vec<Value>) -> Value {
     json!({"Kind": "card", "Children": children})
+}
+
+/// 带语气的卡片。`web/app.js` 的 `card` 早就认 `Tone: ok|warn|bad|info`
+/// （`.wf-tone-ok` / `.wf-warning` / `.wf-tone-bad` / `.wf-tone-info`），
+/// 宿主侧以前没有出口，所以严重程度只能靠措辞。
+fn card_tone(children: Vec<Value>, tone: &str) -> Value {
+    json!({"Kind": "card", "Tone": tone, "Children": children})
+}
+
+/// 结论条：一张带语气的卡片，里面只有一句话。
+///
+/// 页面打开 3 秒内要能回答「现在是什么状态」，所以结论永远排在最前面，
+/// 细节一律收进 `details`。语气：`ok` 成功 / `warn` 需要注意 / `bad` 失败 / `info` 进行中或说明。
+fn conclusion(text: &str, tone: &str) -> Value {
+    let inner = match tone {
+        "ok" => "ok",
+        "warn" => "warn",
+        "bad" => "bad",
+        _ => "muted",
+    };
+    card_tone(vec![text_tone(text, inner)], tone)
 }
 
 /// 竖向堆叠容器（`wf-stack`）。卡片本身不是 flex 容器：直接放两个输入框会贴在一起，
@@ -9504,6 +9542,52 @@ mod tests {
         let text = form.render().to_string();
         assert!(text.contains("请先退出交易软件"), "{text}");
         assert!(!text.contains("已解除"), "失败不得显示已解除：{text}");
+    }
+
+    /// 0.3.0 信息架构：结论条永远在卡片最前面，三态语气各不相同，
+    /// 静态说明收进默认折叠的 `details`。
+    #[test]
+    fn maintenance_leads_with_a_toned_conclusion_and_folds_the_static_help() {
+        let mut form = FormState::maintenance();
+        form.absorb("maintenance-status", &json!({"ok": true, "maintenance": {
+            "journal_present": false, "proxy_owned": false, "can_restore": false}}));
+
+        // 没有结果时只有主卡片，没有结论条。
+        let idle = form.render();
+        assert_eq!(idle["Nodes"].as_array().map(Vec::len), Some(1), "{idle}");
+
+        // 成功：结论条在第一位，语气 ok。
+        form.absorb_guard_remove(&json!({
+            "guardRemove": {"ok": true, "guard": {
+                "GuardSummary": "交易保护已解除；下次连接会重新启用。",
+                "GuardEvidence": {"Reason": "UserRemoved"}}}
+        }));
+        let ok_view = form.render();
+        let ok_nodes = ok_view["Nodes"].as_array().expect("节点数组");
+        assert_eq!(ok_nodes[0]["Kind"], "card", "结论条必须排第一：{ok_view}");
+        assert_eq!(ok_nodes[0]["Tone"], "ok", "成功必须是 ok 语气：{ok_view}");
+        assert!(ok_nodes[0].to_string().contains("交易保护已解除"));
+
+        // 回读未确认：warn。
+        form.absorb_guard_remove(&json!({
+            "guardRemove": {"ok": true, "guard": {
+                "GuardSummary": "交易保护已解除。",
+                "GuardEvidence": {"Reason": "ConfigChanged"}}}
+        }));
+        assert_eq!(form.render()["Nodes"][0]["Tone"], "warn", "未确认必须是 warn");
+
+        // 失败：bad，且不能和成功长得一样。
+        form.absorb_guard_remove(&json!({
+            "guardRemove": {"ok": false, "message": "请先退出交易软件再解除保护", "guard": Value::Null}
+        }));
+        let bad_view = form.render();
+        assert_eq!(bad_view["Nodes"][0]["Tone"], "bad", "失败必须是 bad 语气：{bad_view}");
+
+        // 静态说明在折叠区里，且默认收起。
+        let help = bad_view.to_string();
+        assert!(help.contains("maintenance-help"), "静态说明要有自己的折叠区：{help}");
+        assert!(help.contains("\"Open\":false"), "折叠区默认收起：{help}");
+        assert!(help.contains("「解除交易保护」只在准备停用本工具时使用"), "提醒不能丢：{help}");
     }
 
     #[test]
