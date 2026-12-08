@@ -1868,6 +1868,34 @@
     agent:'M 4 5 L 20 5 L 20 16 L 11 16 L 6.5 20 L 6.5 16 L 4 16 Z M 8.5 10.5 L 8.6 10.5 M 12 10.5 L 12.1 10.5 M 15.5 10.5 L 15.6 10.5'
   };
   function formNodes(nodes) { return (nodes || []).map(formNode).join(''); }
+  // 「复制诊断明细」：把目标折叠区的文字放进剪贴板。纯前端，不发宿主事件。
+  document.addEventListener('click', (ev) => {
+    const btn = ev.target && ev.target.closest ? ev.target.closest('[data-copy-target]') : null;
+    if (!btn) return;
+    const target = document.querySelector(`[data-wf="${btn.dataset.copyTarget}"]`);
+    if (!target) return;
+    const text = (target.innerText || target.textContent || '').trim();
+    const done = () => {
+      const old = btn.textContent;
+      btn.textContent = '已复制';
+      setTimeout(() => { btn.textContent = old; }, 1400);
+    };
+    const fallback = () => {
+      const area = document.createElement('textarea');
+      area.value = text;
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.appendChild(area);
+      area.select();
+      try { document.execCommand('copy'); done(); } catch (_) { /* 复制失败就静默 */ }
+      document.body.removeChild(area);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, fallback);
+    } else {
+      fallback();
+    }
+  });
   function formNode(node) {
     if (!node) return '';
     const kind = String(node.Kind || '').toLowerCase(), id = esc(node.Id || ''), name = esc(node.Name || '');
@@ -1887,6 +1915,10 @@
       // 会把「就地打补丁」降级成「替换节点」。不挂 data-wf 是为了不给非交互节点发句柄。
       case 'text': { const tag = node.Level === 2 ? 'h2' : node.Level === 3 ? 'h3' : 'p'; return `<${tag} class="wf-text ${node.Tone === 'muted' ? 'muted' : (node.Tone === 'ok' || node.Tone === 'good') ? 'good-text' : node.Tone === 'warn' ? 'warn-text' : node.Tone === 'bad' ? 'bad-text' : ''}" data-wf-key="${id}" data-control-name="${name}"${layout}>${text}</${tag}>${hintFor(node, text)}`; }
       case 'button': {
+        // 「复制诊断明细」是纯前端动作：宿主没有这个命令，也不该有。
+        if (name === 'CopyDiagnostics') {
+          return `<button type="button" class="ghost small" data-copy-target="${esc(node.Target || '')}">${text || label}</button>`;
+        }
         // The host has always sent Tone=ok|warn|bad|info for notices and buttons.
         // Only 'warn' used to reach the stylesheet, so a red-destructive action and
         // an ordinary link looked the same. Destructive wording is also promoted to
