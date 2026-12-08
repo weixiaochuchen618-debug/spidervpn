@@ -46,17 +46,72 @@ if (-not $isAdmin) {
 }
 
 # 覆盖升级前的运行检测。**不能直接失败**：旧版客户端还在跑时，覆盖会失败在
-# 文件占用上，用户只看到一句「安装未完成」。这里改成「提醒 → 重试」循环：
-# 用户在托盘退出客户端后点「重试」即可继续，不必重跑安装程序。
+# 文件占用上，用户只看到一句「安装未完成」。这里给三条路：
+# 自动关闭并继续 / 我已手动退出再检测 / 取消安装。
 $clientNames = @('spidervpn', 'spidervpn-ui')
 $engineName = 'sing-box'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+
 function Get-RunningClient {
     @(Get-Process -Name $clientNames -ErrorAction SilentlyContinue)
 }
 function Get-RunningEngine {
     @(Get-Process -Name $engineName -ErrorAction SilentlyContinue)
 }
-Add-Type -AssemblyName System.Windows.Forms
+
+# 强制结束客户端与引擎，并等到进程真的消失（最多约 6 秒）。
+# 应用没有「退出」IPC 命令、关闭按钮默认收进托盘，所以自动路径只能强杀；
+# 系统代理与隧道由还原凭据兜底，下次启动会自动还原。
+function Stop-Client {
+    Get-Process -Name $clientNames -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Get-Process -Name $engineName -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    for ($i = 0; $i -lt 30; $i++) {
+        if ((Get-RunningClient).Count -eq 0 -and (Get-RunningEngine).Count -eq 0) { return $true }
+        Start-Sleep -Milliseconds 200
+    }
+    return $false
+}
+
+function Ask-ClosingChoice([string]$names) {
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = 'Spider VPN 安装'
+    $form.StartPosition = 'CenterScreen'
+    $form.FormBorderStyle = 'FixedDialog'
+    $form.MaximizeBox = $false
+    $form.MinimizeBox = $false
+    $form.ClientSize = New-Object System.Drawing.Size(470, 232)
+    $label = New-Object System.Windows.Forms.Label
+    $label.Text = "检测到 Spider VPN 正在运行（$names）。`r`n`r`n" +
+                  "覆盖升级前需要先关闭客户端。`r`n`r`n" +
+                  "「自动关闭并继续」会结束 Spider VPN 与连接引擎：当前连接会断开，" +
+                  "系统代理会在下次启动 Spider VPN 时自动还原。"
+    $label.Location = New-Object System.Drawing.Point(16, 14)
+    $label.Size = New-Object System.Drawing.Size(438, 124)
+    $form.Controls.Add($label)
+    $auto = New-Object System.Windows.Forms.Button
+    $auto.Text = '自动关闭并继续'
+    $auto.Location = New-Object System.Drawing.Point(16, 152)
+    $auto.Size = New-Object System.Drawing.Size(150, 34)
+    $auto.DialogResult = [System.Windows.Forms.DialogResult]::Yes
+    $form.Controls.Add($auto)
+    $form.AcceptButton = $auto
+    $retry = New-Object System.Windows.Forms.Button
+    $retry.Text = '我已手动退出'
+    $retry.Location = New-Object System.Drawing.Point(176, 152)
+    $retry.Size = New-Object System.Drawing.Size(140, 34)
+    $retry.DialogResult = [System.Windows.Forms.DialogResult]::Retry
+    $form.Controls.Add($retry)
+    $cancel = New-Object System.Windows.Forms.Button
+    $cancel.Text = '取消安装'
+    $cancel.Location = New-Object System.Drawing.Point(326, 152)
+    $cancel.Size = New-Object System.Drawing.Size(128, 34)
+    $cancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $form.Controls.Add($cancel)
+    $form.CancelButton = $cancel
+    return $form.ShowDialog()
+}
+
 while ($true) {
     $runningClient = Get-RunningClient
     if ($runningClient.Count -eq 0) {
@@ -64,25 +119,24 @@ while ($true) {
         # sing-box.exe，不结束掉覆盖写不进去。此时结束它是安全的——隧道已经没人管。
         $runningEngine = Get-RunningEngine
         if ($runningEngine.Count -eq 0) { break }
-        Write-Host "  客户端已退出，结束残留的连接引擎 sing-box…" -ForegroundColor Yellow
-        $runningEngine | Stop-Process -Force -ErrorAction SilentlyContinue
-        Start-Sleep -Milliseconds 800
-        if ((Get-RunningEngine).Count -eq 0) { break }
+        Write-Host '  客户端已退出，结束残留的连接引擎 sing-box…' -ForegroundColor Yellow
+        if (Stop-Client) { break }
         Bad '连接引擎 sing-box 仍在运行，无法覆盖安装。请在任务管理器结束它后重试。'
     }
     $names = (($runningClient | ForEach-Object { $_.ProcessName }) | Sort-Object -Unique) -join '、'
-    $text = "检测到 Spider VPN 正在运行（$names）。`r`n`r`n" +
-            "覆盖升级前需要先退出客户端：`r`n" +
-            "  1. 在系统托盘右键 Spider VPN 图标 → 退出`r`n" +
-            "  2. 回到这个窗口点「重试」`r`n`r`n" +
-            "点「取消」中止安装（已安装的旧版本不受影响）。"
-    $answer = [System.Windows.Forms.MessageBox]::Show(
-        $text, 'Spider VPN 安装', [System.Windows.Forms.MessageBoxButtons]::RetryCancel,
-        [System.Windows.Forms.MessageBoxIcon]::Warning)
-    if ($answer -ne [System.Windows.Forms.DialogResult]::Retry) {
-        Bad '已取消安装。请先退出 Spider VPN，再重新运行安装程序。'
+    $choice = Ask-ClosingChoice $names
+    if ($choice -eq [System.Windows.Forms.DialogResult]::Yes) {
+        Write-Host '  正在关闭 Spider VPN…' -ForegroundColor Yellow
+        if (-not (Stop-Client)) {
+            Bad '无法结束 Spider VPN 进程。请在任务管理器手动结束后重新运行安装程序。'
+        }
+        continue
     }
-    Start-Sleep -Milliseconds 500
+    if ($choice -eq [System.Windows.Forms.DialogResult]::Retry) {
+        Start-Sleep -Milliseconds 500
+        continue
+    }
+    Bad '已取消安装。请先退出 Spider VPN，再重新运行安装程序。'
 }
 
 $expectedFile = Join-Path $PSScriptRoot 'expected.sha256'

@@ -29,8 +29,9 @@ Function .onInit
 FunctionEnd
 
 # 覆盖升级前先确认客户端没在跑。放在解压**之前**：否则用户会先看到一屏解压日志，
-# 再看到一句「安装未完成」，却不知道该做什么。这里给「提醒 → 重试」循环：
-# 在托盘退出客户端后点「重试」即可继续，不必重跑安装程序。
+# 再看到一句「安装未完成」，却不知道该做什么。
+# 「是」= 自动结束客户端与引擎并继续（应用没有退出命令，只能强杀；系统代理由
+# 还原凭据兜底，下次启动自动还原）；「否」= 我已手动退出，重新检测；「取消」= 中止。
 Function EnsureClientClosed
     check:
         nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "if (@(Get-Process spidervpn,spidervpn-ui,sing-box -ErrorAction SilentlyContinue).Count -gt 0) { exit 3 }"'
@@ -38,13 +39,23 @@ Function EnsureClientClosed
         ${If} $0 != 3
             Return
         ${EndIf}
-        MessageBox MB_ICONEXCLAMATION|MB_RETRYCANCEL "检测到 Spider VPN 正在运行。$\n$\n覆盖升级前请先退出客户端：$\n  1. 在系统托盘右键 Spider VPN 图标 → 退出$\n  2. 回到这个窗口点「重试」$\n$\n点「取消」中止安装（已安装的旧版本不受影响）。" /SD IDCANCEL
+        MessageBox MB_ICONEXCLAMATION|MB_YESNOCANCEL "检测到 Spider VPN 正在运行。$\n$\n是：自动关闭 Spider VPN 与连接引擎并继续安装（当前连接会断开，系统代理在下次启动时自动还原）$\n否：我已在托盘手动退出，重新检测$\n取消：中止安装（已安装的旧版本不受影响）" /SD IDYES
         Pop $0
-        ${If} $0 = IDCANCEL
-            SetErrorLevel 1
-            Quit
+        ${If} $0 = IDYES
+            nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "Get-Process spidervpn,spidervpn-ui,sing-box -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue; Start-Sleep -Milliseconds 1500; if (@(Get-Process spidervpn,spidervpn-ui,sing-box -EA SilentlyContinue).Count -gt 0) { exit 3 }"'
+            Pop $0
+            ${If} $0 = 3
+                MessageBox MB_ICONSTOP|MB_OK "无法结束 Spider VPN 进程。请在任务管理器手动结束后重新运行安装程序。"
+                SetErrorLevel 1
+                Quit
+            ${EndIf}
+            Goto check
         ${EndIf}
-        Goto check
+        ${If} $0 = IDNO
+            Goto check
+        ${EndIf}
+        SetErrorLevel 1
+        Quit
 FunctionEnd
 
 Section "Spider VPN"
