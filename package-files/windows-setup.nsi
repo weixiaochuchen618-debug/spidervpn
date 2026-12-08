@@ -24,6 +24,27 @@ Function .onInit
         SetErrorLevel 1
         Quit
     ${EndIf}
+    InitPluginsDir
+    Call EnsureClientClosed
+FunctionEnd
+
+# 覆盖升级前先确认客户端没在跑。放在解压**之前**：否则用户会先看到一屏解压日志，
+# 再看到一句「安装未完成」，却不知道该做什么。这里给「提醒 → 重试」循环：
+# 在托盘退出客户端后点「重试」即可继续，不必重跑安装程序。
+Function EnsureClientClosed
+    check:
+        nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "if (@(Get-Process spidervpn,spidervpn-ui,sing-box -ErrorAction SilentlyContinue).Count -gt 0) { exit 3 }"'
+        Pop $0
+        ${If} $0 != 3
+            Return
+        ${EndIf}
+        MessageBox MB_ICONEXCLAMATION|MB_RETRYCANCEL "检测到 Spider VPN 正在运行。$\n$\n覆盖升级前请先退出客户端：$\n  1. 在系统托盘右键 Spider VPN 图标 → 退出$\n  2. 回到这个窗口点「重试」$\n$\n点「取消」中止安装（已安装的旧版本不受影响）。" /SD IDCANCEL
+        Pop $0
+        ${If} $0 = IDCANCEL
+            SetErrorLevel 1
+            Quit
+        ${EndIf}
+        Goto check
 FunctionEnd
 
 Section "Spider VPN"

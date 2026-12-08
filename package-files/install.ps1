@@ -45,8 +45,44 @@ if (-not $isAdmin) {
     }
 }
 
-if (Get-Process spidervpn -ErrorAction SilentlyContinue) {
-    Bad 'Spider VPN 正在运行。请先退出客户端，再运行安装。'
+# 覆盖升级前的运行检测。**不能直接失败**：旧版客户端还在跑时，覆盖会失败在
+# 文件占用上，用户只看到一句「安装未完成」。这里改成「提醒 → 重试」循环：
+# 用户在托盘退出客户端后点「重试」即可继续，不必重跑安装程序。
+$clientNames = @('spidervpn', 'spidervpn-ui')
+$engineName = 'sing-box'
+function Get-RunningClient {
+    @(Get-Process -Name $clientNames -ErrorAction SilentlyContinue)
+}
+function Get-RunningEngine {
+    @(Get-Process -Name $engineName -ErrorAction SilentlyContinue)
+}
+Add-Type -AssemblyName System.Windows.Forms
+while ($true) {
+    $runningClient = Get-RunningClient
+    if ($runningClient.Count -eq 0) {
+        # 客户端已退出，只剩引擎残留（客户端崩溃/被强杀时会出现）：它锁着
+        # sing-box.exe，不结束掉覆盖写不进去。此时结束它是安全的——隧道已经没人管。
+        $runningEngine = Get-RunningEngine
+        if ($runningEngine.Count -eq 0) { break }
+        Write-Host "  客户端已退出，结束残留的连接引擎 sing-box…" -ForegroundColor Yellow
+        $runningEngine | Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 800
+        if ((Get-RunningEngine).Count -eq 0) { break }
+        Bad '连接引擎 sing-box 仍在运行，无法覆盖安装。请在任务管理器结束它后重试。'
+    }
+    $names = (($runningClient | ForEach-Object { $_.ProcessName }) | Sort-Object -Unique) -join '、'
+    $text = "检测到 Spider VPN 正在运行（$names）。`r`n`r`n" +
+            "覆盖升级前需要先退出客户端：`r`n" +
+            "  1. 在系统托盘右键 Spider VPN 图标 → 退出`r`n" +
+            "  2. 回到这个窗口点「重试」`r`n`r`n" +
+            "点「取消」中止安装（已安装的旧版本不受影响）。"
+    $answer = [System.Windows.Forms.MessageBox]::Show(
+        $text, 'Spider VPN 安装', [System.Windows.Forms.MessageBoxButtons]::RetryCancel,
+        [System.Windows.Forms.MessageBoxIcon]::Warning)
+    if ($answer -ne [System.Windows.Forms.DialogResult]::Retry) {
+        Bad '已取消安装。请先退出 Spider VPN，再重新运行安装程序。'
+    }
+    Start-Sleep -Milliseconds 500
 }
 
 $expectedFile = Join-Path $PSScriptRoot 'expected.sha256'
