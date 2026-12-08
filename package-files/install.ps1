@@ -84,6 +84,15 @@ function Ask-ClosingChoice([string]$names) {
     $form.MaximizeBox = $false
     $form.MinimizeBox = $false
     $form.ClientSize = New-Object System.Drawing.Size(470, 232)
+    # 安装器窗口是前台进程，这个对话框由 nsExec 起的子进程弹出，默认会被压在后面，
+    # 看起来就像「安装卡住」。置顶 + 显示后主动抢前台。
+    $form.TopMost = $true
+    $form.ShowInTaskbar = $true
+    $form.Add_Shown({
+        $form.Activate()
+        $form.BringToFront()
+        $form.Focus()
+    })
     $label = New-Object System.Windows.Forms.Label
     $label.Text = "检测到 Spider VPN 正在运行（$names）。`r`n`r`n" +
                   "覆盖升级前需要先关闭客户端。`r`n`r`n" +
@@ -135,7 +144,12 @@ while ($true) {
         }
         continue
     }
-    $choice = Ask-ClosingChoice $names
+    Write-Host '  检测到 Spider VPN 正在运行：请在弹出的对话框里选择处理方式。' -ForegroundColor Yellow
+    try {
+        $choice = Ask-ClosingChoice $names
+    } catch {
+        Bad "无法显示确认对话框（$($_.Exception.Message)）。请先退出 Spider VPN，再重新运行安装程序。"
+    }
     if ($choice -eq [System.Windows.Forms.DialogResult]::Yes) {
         Write-Host '  正在关闭 Spider VPN…' -ForegroundColor Yellow
         if (-not (Stop-Client)) {
